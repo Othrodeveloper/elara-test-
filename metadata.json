@@ -1,0 +1,6 @@
+{
+  "name": "SmartOthro+",
+  "description": "SmartOthro+ — Jifunze Leo, Jenga Kesho. Complete digital learning platform combining academic education, smart digital library, examinations, IT & programming academy, and AI learning.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
