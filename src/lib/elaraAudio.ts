@@ -10,11 +10,16 @@ export interface ElaraLiveCallbacks {
   onMicLevel: (level: number) => void;
   onAiLevel: (level: number) => void;
   onCoinsUpdate?: (info: {
+    mode?: 'lifetime' | 'package' | 'trial' | 'expired';
     ai_coins: number;
     ai_voice_seconds: number;
     ai_unlimited_until: string;
+    ai_package_expires_at?: string;
+    ai_package_label?: string;
+    ai_lifetime?: boolean;
     is_unlimited: boolean;
     has_voice_access: boolean;
+    remaining_seconds?: number;
   }) => void;
   onOutOfCoins?: (message: string) => void;
 }
@@ -97,7 +102,7 @@ export class ElaraLiveClient {
     }
   }
 
-  async start(options: { mode?: 'onboarding' | 'lesson'; topic?: string; voice?: string } = {}) {
+  async start(options: { mode?: 'onboarding' | 'lesson'; topic?: string; voice?: string; listeningStyle?: 'interactive' | 'listener' } = {}) {
     this.stop();
     this.disposed = false;
     this.callbacks.onStateChange('connecting');
@@ -149,6 +154,7 @@ export class ElaraLiveClient {
     if (options.mode) params.set('mode', options.mode);
     if (options.topic) params.set('topic', options.topic);
     if (options.voice) params.set('voice', options.voice);
+    if (options.listeningStyle) params.set('listeningStyle', options.listeningStyle);
 
     const wsUrl = `${protocol}//${window.location.host}/api/elara/live?${params.toString()}`;
     const ws = new WebSocket(wsUrl);
@@ -183,24 +189,34 @@ export class ElaraLiveClient {
             break;
           case 'coins_update':
             this.callbacks.onCoinsUpdate?.({
+              mode: msg.mode,
               ai_coins: Number(msg.ai_coins ?? 0),
               ai_voice_seconds: Number(msg.ai_voice_seconds ?? 0),
               ai_unlimited_until: String(msg.ai_unlimited_until ?? ''),
+              ai_package_expires_at: String(msg.ai_package_expires_at ?? ''),
+              ai_package_label: String(msg.ai_package_label ?? ''),
+              ai_lifetime: Boolean(msg.ai_lifetime),
               is_unlimited: Boolean(msg.is_unlimited),
               has_voice_access: Boolean(msg.has_voice_access),
+              remaining_seconds: msg.remaining_seconds !== undefined ? Number(msg.remaining_seconds) : undefined,
             });
             break;
           case 'out_of_coins':
             this.callbacks.onCoinsUpdate?.({
+              mode: 'expired',
               ai_coins: Number(msg.ai_coins ?? 0),
               ai_voice_seconds: Number(msg.ai_voice_seconds ?? 0),
               ai_unlimited_until: String(msg.ai_unlimited_until ?? ''),
+              ai_package_expires_at: String(msg.ai_package_expires_at ?? ''),
+              ai_package_label: String(msg.ai_package_label ?? ''),
+              ai_lifetime: Boolean(msg.ai_lifetime),
               is_unlimited: Boolean(msg.is_unlimited),
               has_voice_access: false,
+              remaining_seconds: 0,
             });
             this.callbacks.onOutOfCoins?.(
               msg.message ||
-                'Your voice coin package has finished! Buy a Coin package to continue speaking with Elara.'
+                'Muda wako wa Try Dk 30 au Coin umeisha! Chagua kifurushi cha Coin na uweke namba yako ya malipo kuendelea.'
             );
             this.stopAudioOnly();
             this.callbacks.onStateChange('idle');
@@ -238,6 +254,12 @@ export class ElaraLiveClient {
   sendText(text: string) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && text.trim()) {
       this.ws.send(JSON.stringify({ type: 'text', text: text.trim() }));
+    }
+  }
+
+  setListeningStyle(style: 'interactive' | 'listener') {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'set_listening_style', style }));
     }
   }
 
@@ -378,4 +400,41 @@ export class ElaraLiveClient {
     }
     this.callbacks.onStateChange('idle');
   }
+}
+
+let activeTtsAudio: HTMLAudioElement | null = null;
+
+export function stopPlayingAudioClip() {
+  if (activeTtsAudio) {
+    try {
+      activeTtsAudio.pause();
+      activeTtsAudio.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeTtsAudio = null;
+  }
+}
+
+export function playBase64AudioClip(
+  base64Data: string,
+  mimeType = 'audio/wav',
+  onEnded?: () => void
+): HTMLAudioElement | null {
+  stopPlayingAudioClip();
+  if (!base64Data) return null;
+  const audio = new Audio(`data:${mimeType};base64,${base64Data}`);
+  activeTtsAudio = audio;
+  audio.onended = () => {
+    if (activeTtsAudio === audio) activeTtsAudio = null;
+    onEnded?.();
+  };
+  audio.onerror = () => {
+    if (activeTtsAudio === audio) activeTtsAudio = null;
+    onEnded?.();
+  };
+  audio.play().catch(() => {
+    onEnded?.();
+  });
+  return audio;
 }

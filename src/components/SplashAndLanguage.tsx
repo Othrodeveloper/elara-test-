@@ -271,7 +271,7 @@ export const LanguageSelectorScreen: React.FC = () => {
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            value={search}
+            value={search ?? ''}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={translateKey(selected, 'searchLanguagePlaceholder')}
             className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0A0A0A] border border-slate-200 dark:border-neutral-800 text-sm text-[#0A0A0A] dark:text-white focus:outline-none"

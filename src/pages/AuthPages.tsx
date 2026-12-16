@@ -1,11 +1,8 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Eye,
   EyeOff,
   ArrowRight,
-  LogOut,
-  Home,
-  UserCheck,
   CheckCircle2,
   Camera,
   GraduationCap,
@@ -122,7 +119,7 @@ const FieldTick: React.FC<{ ok: boolean }> = ({ ok }) =>
   ) : null;
 
 const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMode }) => {
-  const { navigate, setUserAuth, setAdminAuth, logoutUser, user, t, language, accentColor } = useApp();
+  const { navigate, setUserAuth, setAdminAuth, user, t, language, accentColor } = useApp();
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const schoolPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -140,6 +137,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
   const [avatarUrl, setAvatarUrl] = useState('');
   const [photoUploading, setPhotoUploading] = useState(false);
   const [fullName, setFullName] = useState('');
+  const [nickname, setNickname] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [schoolName, setSchoolName] = useState('');
@@ -167,10 +165,16 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setMode(initialMode);
     setError('');
   }, [initialMode]);
+
+  useEffect(() => {
+    if (user) {
+      navigate('home');
+    }
+  }, [user, navigate]);
 
   // Validation ticks for green checkmarks
   const validPhoto = Boolean(avatarUrl);
@@ -185,10 +189,10 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
   const validSubject = teachingSubject.trim().length >= 2;
   const validQualification = Boolean(qualification);
   const validExperience = Boolean(experienceYears);
-  const validPass = regPassword.length >= 6;
-  const validConfirm = confirmPassword.length >= 6 && confirmPassword === regPassword;
+  const validPass = regPassword.trim().length >= 6;
+  const validConfirm = confirmPassword.trim().length >= 6 && confirmPassword.trim() === regPassword.trim();
   const validLoginId = identifier.trim().length >= 3;
-  const validLoginPass = loginPassword.length >= 4;
+  const validLoginPass = loginPassword.trim().length >= 4;
 
   const inputRingClass = (ok: boolean) =>
     ok
@@ -233,110 +237,9 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
     }
   };
 
-  // If user is already logged in, keep them signed in until they explicitly click Sign Out
+  // Already signed in: stay inside account until explicit Log Out
   if (user) {
-    return (
-      <div className="min-h-[80vh] flex items-center justify-center px-4 py-12">
-        <div className="w-full max-w-lg bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 sm:p-8 space-y-5">
-          <div className="flex items-center gap-3">
-            {user.avatar_url ? (
-              <img
-                src={user.avatar_url}
-                alt={user.full_name}
-                className="w-14 h-14 rounded-xl object-cover border-2 border-emerald-500"
-              />
-            ) : (
-              <div
-                className="w-12 h-12 rounded-xl text-white flex items-center justify-center"
-                style={{ backgroundColor: accentColor }}
-              >
-                <UserCheck className="w-6 h-6" />
-              </div>
-            )}
-            <div>
-              <h1 className="text-xl font-bold text-[#0A0A0A] dark:text-white">{t('signedInNotice')}</h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {user.full_name} {user.phone ? `· ${user.phone}` : ''}
-              </p>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-800 space-y-1.5 text-sm">
-            <div className="flex justify-between">
-              <span className="text-slate-500">{t('fullNameLabel')}:</span>
-              <span className="font-semibold text-[#0A0A0A] dark:text-white">{user.full_name}</span>
-            </div>
-            {user.phone && (
-              <div className="flex justify-between">
-                <span className="text-slate-500">{t('phoneLabel')}:</span>
-                <span className="font-semibold text-[#0A0A0A] dark:text-white">{user.phone}</span>
-              </div>
-            )}
-            {user.role === 'teacher' ? (
-              <>
-                {user.teaching_subject && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t('teachingSubjectLabel')}:</span>
-                    <span className="font-semibold theme-accent-text">{user.teaching_subject}</span>
-                  </div>
-                )}
-                {user.qualification && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t('qualificationLabel')}:</span>
-                    <span className="font-semibold text-[#0A0A0A] dark:text-white">{user.qualification}</span>
-                  </div>
-                )}
-              </>
-            ) : (
-              user.education_level && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t('educationLevelLabel')}:</span>
-                  <span className="font-semibold text-[#0A0A0A] dark:text-white">{user.education_level}</span>
-                </div>
-              )
-            )}
-            {user.school_name && (
-              <div className="flex justify-between">
-                <span className="text-slate-500">{t('schoolNameLabel')}:</span>
-                <span className="font-semibold text-[#0A0A0A] dark:text-white">{user.school_name}</span>
-              </div>
-            )}
-            {user.combination && (
-              <div className="flex justify-between">
-                <span className="text-slate-500">{t('combinationLabel')}:</span>
-                <span className="font-semibold" style={{ color: accentColor }}>
-                  {user.combination}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            {t('signOutToRegister')}
-          </p>
-
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() => navigate('home')}
-              style={{ backgroundColor: accentColor }}
-              className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-white text-sm font-semibold cursor-pointer"
-            >
-              <Home className="w-4 h-4" />
-              <span>{t('navHome')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={logoutUser}
-              className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 text-sm font-semibold hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>{t('logout')}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+    return null;
   }
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -346,7 +249,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
     try {
       const res = await apiRequest<{ token: string; user: any; isAdmin?: boolean }>('/api/auth/login', {
         method: 'POST',
-        body: { identifier, password: loginPassword, remember },
+        body: { identifier: identifier.trim(), password: loginPassword.trim(), remember },
       });
       if (res.isAdmin) {
         setAdminAuth(res.user, res.token);
@@ -365,7 +268,13 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (regPassword !== confirmPassword) {
+    const cleanPass = regPassword.trim();
+    const cleanConfirm = confirmPassword.trim();
+    if (cleanPass.length < 6) {
+      setError(language === 'sw' ? 'Nenosiri liwe na angalau herufi 6.' : 'Password must be at least 6 characters.');
+      return;
+    }
+    if (cleanPass !== cleanConfirm) {
       setError(language === 'sw' ? 'Nenosiri halifanani.' : 'Passwords do not match.');
       return;
     }
@@ -398,15 +307,16 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
       const res = await apiRequest<{ token: string; user: any }>('/api/auth/register', {
         method: 'POST',
         body: {
-          full_name: fullName,
-          phone,
-          email,
+          full_name: fullName.trim(),
+          nickname: nickname.trim().replace(/^@+/, ''),
+          phone: phone.trim(),
+          email: email.trim(),
           avatar_url: avatarUrl,
           education_level: accountType === 'student' ? educationLevel : 'Teacher',
-          school_name: schoolName,
+          school_name: schoolName.trim(),
           school_number: accountType === 'teacher' ? schoolNumber.trim().toUpperCase() : '',
           school_level: accountType === 'teacher' ? schoolLevel : '',
-          school_region: accountType === 'teacher' ? schoolRegion : '',
+          school_region: accountType === 'teacher' ? schoolRegion.trim() : '',
           school_district: accountType === 'teacher' ? schoolDistrict.trim() : '',
           school_motto: accountType === 'teacher' ? schoolMotto.trim() : '',
           school_photo_base64: accountType === 'teacher' ? schoolPhotoBase64 : '',
@@ -417,8 +327,8 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
           teaching_subject: accountType === 'teacher' ? teachingSubject.trim() : '',
           qualification: accountType === 'teacher' ? qualification : '',
           experience_years: accountType === 'teacher' ? experienceYears : '',
-          password: regPassword,
-          confirm_password: confirmPassword,
+          password: cleanPass,
+          confirm_password: cleanConfirm,
           account_type: accountType,
         },
       });
@@ -467,13 +377,6 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
           </button>
         </div>
 
-        {/* Step Notice */}
-        <p className="text-xs text-slate-600 dark:text-slate-300 mb-4 leading-relaxed">
-          {language === 'sw'
-            ? 'Jisajili au ingia hapa ili kufungua ukurasa mkuu wa Home (Dashibodi ya matangazo, kategoria za picha, masomo na maktaba).'
-            : 'Register or sign in here to unlock the full Home dashboard, category cards, school subjects, and library.'}
-        </p>
-
         {/* Sign Up / Sign In Switcher */}
         <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-[#0A0A0A] rounded-xl mb-6 border border-slate-200 dark:border-neutral-800">
           <button
@@ -511,7 +414,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
         )}
 
         {mode === 'register' ? (
-          <form onSubmit={handleRegisterSubmit} className="space-y-4">
+          <form key="register-form" onSubmit={handleRegisterSubmit} className="space-y-4">
             {/* Distinct Student vs Teacher Account Toggle */}
             <div className="grid grid-cols-2 gap-2.5">
               <button
@@ -629,30 +532,47 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
               </div>
             </div>
 
-            {/* Full Name */}
-            <div>
-              <label className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                <span>
-                  {accountType === 'teacher'
-                    ? language === 'sw'
-                      ? 'Jina Kamili la Mwalimu *'
-                      : 'Teacher Full Name *'
-                    : `${t('fullNameLabel')} *`}
-                </span>
-                <FieldTick ok={validName} />
-              </label>
-              <div className="relative">
+            {/* Full Name & Optional Nickname */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <span>
+                    {accountType === 'teacher'
+                      ? language === 'sw'
+                        ? 'Jina Kamili la Mwalimu *'
+                        : 'Teacher Full Name *'
+                      : `${t('fullNameLabel')} *`}
+                  </span>
+                  <FieldTick ok={validName} />
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    required
+                    value={fullName ?? ''}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={accountType === 'teacher' ? 'Mwl. Hassan Bakari' : 'Amina Juma'}
+                    className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validName)}`}
+                  />
+                  {validName && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  )}
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {language === 'sw' ? 'Nickname / Jina la Utani' : 'Nickname (Optional)'}
+                </label>
                 <input
                   type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder={accountType === 'teacher' ? 'Mwl. Hassan Bakari' : 'Amina Juma'}
-                  className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validName)}`}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={nickname ?? ''}
+                  onChange={(e) => setNickname(e.target.value)}
+                  placeholder="@amina_tz"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-[#0F0F0F] text-sm text-[#0A0A0A] dark:text-white focus:outline-none"
                 />
-                {validName && (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                )}
               </div>
             </div>
 
@@ -667,7 +587,8 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                   <input
                     type="tel"
                     required
-                    value={phone}
+                    autoComplete="tel"
+                    value={phone ?? ''}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="0712 000 000"
                     className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validPhone)}`}
@@ -685,7 +606,11 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                 <div className="relative">
                   <input
                     type="email"
-                    value={email}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoComplete="email"
+                    value={email ?? ''}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder={accountType === 'teacher' ? 'mwalimu@school.edu' : 'amina@example.com'}
                     className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validEmail)}`}
@@ -699,7 +624,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
 
             {/* STUDENT VS TEACHER SPECIFIC SECTIONS */}
             {accountType === 'student' ? (
-              <>
+              <React.Fragment key="student-fields">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -707,7 +632,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <FieldTick ok={validLevel} />
                     </label>
                     <select
-                      value={educationLevel}
+                      value={educationLevel ?? 'Secondary O-Level'}
                       onChange={(e) => setEducationLevel(e.target.value)}
                       className={`w-full px-4 py-2.5 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validLevel)}`}
                     >
@@ -727,7 +652,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <input
                         type="text"
                         required
-                        value={schoolName}
+                        value={schoolName ?? ''}
                         onChange={(e) => setSchoolName(e.target.value)}
                         placeholder={language === 'sw' ? 'Mfano: Azania Secondary / UDSM' : 'e.g. Azania High School'}
                         className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validSchool)}`}
@@ -755,7 +680,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                     <input
                       type="text"
                       required
-                      value={combination}
+                      value={combination ?? ''}
                       onChange={(e) => setCombination(e.target.value.toUpperCase())}
                       placeholder="PCM, PCB, PGM, EGM, HGL, HKL..."
                       className="w-full px-4 py-2.5 rounded-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-700 text-sm font-semibold uppercase text-[#0A0A0A] dark:text-white focus:outline-none"
@@ -779,10 +704,10 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                     </div>
                   </div>
                 )}
-              </>
+              </React.Fragment>
             ) : (
               /* TEACHER-SPECIFIC REGISTRATION FIELDS */
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-[#0F0F0F]/80 space-y-4">
+              <div key="teacher-fields" className="p-4 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-[#0F0F0F]/80 space-y-4">
                 <div className="flex items-center gap-2 text-xs font-bold" style={{ color: accentColor }}>
                   <GraduationCap className="w-4 h-4" />
                   <span>
@@ -801,7 +726,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                     <input
                       type="text"
                       required
-                      value={teachingSubject}
+                      value={teachingSubject ?? ''}
                       onChange={(e) => setTeachingSubject(e.target.value)}
                       placeholder={
                         language === 'sw'
@@ -840,7 +765,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <FieldTick ok={validQualification} />
                     </label>
                     <select
-                      value={qualification}
+                      value={qualification ?? 'Bachelor Degree (B.Ed / B.Sc)'}
                       onChange={(e) => setQualification(e.target.value)}
                       className={`w-full px-4 py-2.5 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validQualification)}`}
                     >
@@ -858,7 +783,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <FieldTick ok={validExperience} />
                     </label>
                     <select
-                      value={experienceYears}
+                      value={experienceYears ?? '1 - 3 years'}
                       onChange={(e) => setExperienceYears(e.target.value)}
                       className={`w-full px-4 py-2.5 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validExperience)}`}
                     >
@@ -887,7 +812,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <input
                         type="text"
                         required
-                        value={schoolName}
+                        value={schoolName ?? ''}
                         onChange={(e) => setSchoolName(e.target.value)}
                         placeholder={
                           language === 'sw'
@@ -906,7 +831,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <input
                         type="text"
                         required
-                        value={schoolNumber}
+                        value={schoolNumber ?? ''}
                         onChange={(e) => setSchoolNumber(e.target.value.toUpperCase())}
                         placeholder="Mfano: S0135 / PS0101"
                         className={`w-full px-4 py-2.5 rounded-xl border font-mono uppercase text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validSchoolNumber)}`}
@@ -920,7 +845,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                         {language === 'sw' ? 'Ngazi ya Shule' : 'School Level'}
                       </label>
                       <select
-                        value={schoolLevel}
+                        value={schoolLevel ?? 'Secondary'}
                         onChange={(e) => setSchoolLevel(e.target.value)}
                         className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-[#141414] text-sm text-[#0A0A0A] dark:text-white focus:outline-none"
                       >
@@ -939,7 +864,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       <input
                         type="text"
                         required
-                        value={schoolRegion}
+                        value={schoolRegion ?? ''}
                         onChange={(e) => setSchoolRegion(e.target.value)}
                         placeholder="Dar es Salaam / Pwani"
                         className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-[#141414] text-sm text-[#0A0A0A] dark:text-white focus:outline-none"
@@ -953,7 +878,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                       </label>
                       <input
                         type="text"
-                        value={schoolDistrict}
+                        value={schoolDistrict ?? ''}
                         onChange={(e) => setSchoolDistrict(e.target.value)}
                         placeholder="Mfano: Ilala / Kinondoni"
                         className={`w-full px-3 py-2.5 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none ${inputRingClass(validSchoolDistrict)}`}
@@ -967,7 +892,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                     </label>
                     <input
                       type="text"
-                      value={schoolMotto}
+                      value={schoolMotto ?? ''}
                       onChange={(e) => setSchoolMotto(e.target.value)}
                       placeholder={language === 'sw' ? 'Mfano: Elimu ni Mwanga wa Maisha' : 'e.g. Knowledge is Power'}
                       className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-[#141414] text-sm text-[#0A0A0A] dark:text-white focus:outline-none"
@@ -1047,7 +972,11 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                     type={showPass ? 'text' : 'password'}
                     required
                     minLength={6}
-                    value={regPassword}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoComplete="new-password"
+                    value={regPassword ?? ''}
                     onChange={(e) => setRegPassword(e.target.value)}
                     placeholder="••••••••"
                     className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validPass)}`}
@@ -1071,7 +1000,11 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                   <input
                     type={showConfirmPass ? 'text' : 'password'}
                     required
-                    value={confirmPassword}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoComplete="new-password"
+                    value={confirmPassword ?? ''}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••"
                     className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validConfirm)}`}
@@ -1105,7 +1038,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
             </button>
           </form>
         ) : (
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
+          <form key="login-form" onSubmit={handleLoginSubmit} className="space-y-4">
             <div>
               <label className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 <span>{t('usernamePhoneEmailLabel')}</span>
@@ -1115,7 +1048,11 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                 <input
                   type="text"
                   required
-                  value={identifier}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="username"
+                  value={identifier ?? ''}
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder="0712 000 000 / student@example.com"
                   className={`w-full px-4 py-2.5 pr-10 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validLoginId)}`}
@@ -1135,7 +1072,11 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
                 <input
                   type={showPass ? 'text' : 'password'}
                   required
-                  value={loginPassword}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="current-password"
+                  value={loginPassword ?? ''}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   placeholder="••••••••"
                   className={`w-full px-4 py-2.5 pr-11 rounded-xl border text-sm text-[#0A0A0A] dark:text-white focus:outline-none transition-colors ${inputRingClass(validLoginPass)}`}
@@ -1155,7 +1096,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
               <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={remember}
+                  checked={Boolean(remember)}
                   onChange={(e) => setRemember(e.target.checked)}
                   className="rounded border-slate-300"
                 />
@@ -1192,7 +1133,7 @@ const AuthShell: React.FC<{ initialMode: 'login' | 'register' }> = ({ initialMod
             <input
               type="text"
               required
-              value={forgotContact}
+              value={forgotContact ?? ''}
               onChange={(e) => setForgotContact(e.target.value)}
               placeholder="Enter your phone number or email"
               className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"

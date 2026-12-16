@@ -12,10 +12,13 @@ import {
   Search,
   Settings,
   GraduationCap,
+  Sparkles,
+  Users,
 } from 'lucide-react';
 import { SmartOthroLogo, AnimatedBrandName } from '../components/Logo.tsx';
 import { useApp } from '../context/AppContext.tsx';
 import { apiRequest } from '../lib/api.ts';
+import { PostComposer, SocialPostCard, VerifiedBadge } from '../components/SocialPostsHub.tsx';
 
 const CertificateCard: React.FC<{ cert: any }> = ({ cert }) => {
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -76,14 +79,17 @@ export const ProfilePage: React.FC = () => {
     theme,
     toggleTheme,
     setUserAuth,
+    refreshUserSession,
   } = useApp();
-  const [tab, setTab] = useState<'overview' | 'notes' | 'timetable' | 'certificates' | 'settings'>('overview');
+  const [tab, setTab] = useState<'overview' | 'posts' | 'notes' | 'timetable' | 'certificates' | 'settings'>('overview');
   const [progress, setProgress] = useState<any[]>([]);
   const [bookmarks, setBookmarks] = useState<any[]>([]);
   const [examResults, setExamResults] = useState<any[]>([]);
   const [certificates, setCertificates] = useState<any[]>([]);
   const [notes, setNotes] = useState<any[]>([]);
   const [timetable, setTimetable] = useState<any[]>([]);
+  const [myPosts, setMyPosts] = useState<any[]>([]);
+  const [followers, setFollowers] = useState<any[]>([]);
 
   // Form states
   const [noteTitle, setNoteTitle] = useState('');
@@ -95,6 +101,8 @@ export const ProfilePage: React.FC = () => {
   const [slotSubject, setSlotSubject] = useState('');
 
   const [editName, setEditName] = useState(user?.full_name || '');
+  const [editNickname, setEditNickname] = useState(user?.nickname || '');
+  const [editBio, setEditBio] = useState(user?.bio || '');
   const [editPhone, setEditPhone] = useState(user?.phone || '');
   const [editLevel, setEditLevel] = useState(user?.education_level || '');
   const [editSchool, setEditSchool] = useState(user?.school_name || '');
@@ -104,6 +112,8 @@ export const ProfilePage: React.FC = () => {
   useEffect(() => {
     if (user) {
       setEditName(user.full_name || '');
+      setEditNickname(user.nickname || '');
+      setEditBio(user.bio || '');
       setEditPhone(user.phone || '');
       setEditLevel(user.education_level || '');
       setEditSchool(user.school_name || '');
@@ -112,14 +122,16 @@ export const ProfilePage: React.FC = () => {
   }, [user]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !user) return;
     apiRequest<{ progress: any[] }>('/api/progress', { token }).then((r) => setProgress(r.progress || [])).catch(() => {});
     apiRequest<{ bookmarks: any[] }>('/api/bookmarks', { token }).then((r) => setBookmarks(r.bookmarks || [])).catch(() => {});
     apiRequest<{ results: any[] }>('/api/exams/results/me', { token }).then((r) => setExamResults(r.results || [])).catch(() => {});
     apiRequest<{ certificates: any[] }>('/api/certificates/me', { token }).then((r) => setCertificates(r.certificates || [])).catch(() => {});
     apiRequest<{ notes: any[] }>('/api/notes', { token }).then((r) => setNotes(r.notes || [])).catch(() => {});
     apiRequest<{ slots: any[] }>('/api/timetable', { token }).then((r) => setTimetable(r.slots || [])).catch(() => {});
-  }, [token]);
+    apiRequest<{ posts: any[] }>(`/api/posts?userId=${user.id}`, { token }).then((r) => setMyPosts(r.posts || [])).catch(() => {});
+    apiRequest<{ followers: any[] }>('/api/profile/followers', { token }).then((r) => setFollowers(r.followers || [])).catch(() => {});
+  }, [token, user?.id]);
 
   if (!user || !token) {
     return (
@@ -196,6 +208,8 @@ export const ProfilePage: React.FC = () => {
       token,
       body: {
         full_name: editName,
+        nickname: editNickname,
+        bio: editBio,
         phone: editPhone,
         education_level: editLevel,
         school_name: editSchool,
@@ -225,7 +239,11 @@ export const ProfilePage: React.FC = () => {
             </div>
           )}
           <div>
-            <h1 className="text-2xl font-bold text-[#0A0A0A] dark:text-white">{user.full_name}</h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-2xl font-bold text-[#0A0A0A] dark:text-white">{user.full_name}</h1>
+              <VerifiedBadge verified={user.is_verified} size="md" />
+              {user.nickname && <span className="text-xs font-mono theme-accent-text font-semibold">@{user.nickname}</span>}
+            </div>
             <p className="text-xs text-slate-500">
               {[
                 user.phone || user.email,
@@ -233,11 +251,13 @@ export const ProfilePage: React.FC = () => {
                 user.role === 'teacher' ? user.qualification : '',
                 user.school_name,
                 user.combination,
-                user.role.toUpperCase(),
+                `${followers.length || user.followers_count || 0} followers`,
+                `${myPosts.length} posts`,
               ]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
+            {user.bio && <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 max-w-xl">{user.bio}</p>}
           </div>
         </div>
 
@@ -268,6 +288,7 @@ export const ProfilePage: React.FC = () => {
         {(
           [
             ['overview', t('myDashboard'), BookOpen],
+            ['posts', language === 'sw' ? `Posti & Followers (${myPosts.length})` : `Posts & Followers (${myPosts.length})`, Sparkles],
             ['certificates', t('myCertificates'), Award],
             ['notes', t('myNotes'), FileText],
             ['timetable', t('studyTimetable'), Calendar],
@@ -378,6 +399,69 @@ export const ProfilePage: React.FC = () => {
         </div>
       )}
 
+      {tab === 'posts' && (
+        <div className="space-y-6">
+          <PostComposer
+            onCreated={(newPost) => {
+              setMyPosts((prev) => [newPost, ...prev]);
+              refreshUserSession();
+            }}
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 space-y-4">
+              <h2 className="text-base font-bold text-[#0A0A0A] dark:text-white">
+                {language === 'sw' ? `Machapisho Yako (${myPosts.length})` : `My Posts (${myPosts.length})`}
+              </h2>
+              {myPosts.length === 0 ? (
+                <div className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 text-xs text-slate-500">
+                  {language === 'sw' ? 'Bado hujatuma posti yoyote.' : 'No posts published yet.'}
+                </div>
+              ) : (
+                myPosts.map((post) => (
+                  <SocialPostCard
+                    key={post.id}
+                    post={post}
+                    onUpdated={(upd) => setMyPosts((prev) => prev.map((p) => (p.id === upd.id ? upd : p)))}
+                    onDeleted={(id) => {
+                      setMyPosts((prev) => prev.filter((p) => Number(p.id) !== id));
+                      refreshUserSession();
+                    }}
+                  />
+                ))
+              )}
+            </div>
+
+            <div className="lg:col-span-4 bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-5 space-y-3 h-fit">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#0A0A0A] dark:text-white">
+                <Users className="w-4 h-4 theme-accent-text" />
+                <span>{language === 'sw' ? `Followers Wako (${followers.length})` : `Followers (${followers.length})`}</span>
+              </div>
+              {followers.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {language === 'sw' ? 'Bado hujapata followers.' : 'No followers yet.'}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {followers.map((f) => (
+                    <div key={f.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] text-xs">
+                      <div className="flex items-center gap-1 font-bold text-[#0A0A0A] dark:text-white">
+                        <span>{f.full_name}</span>
+                        <VerifiedBadge verified={f.is_verified} />
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {f.nickname ? `@${f.nickname} · ` : ''}
+                        {f.school_name || f.education_level || 'Student'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'certificates' && (
         <div className="space-y-4">
           {certificates.length === 0 ? (
@@ -409,14 +493,14 @@ export const ProfilePage: React.FC = () => {
             <input
               type="text"
               required
-              value={noteTitle}
+              value={noteTitle ?? ''}
               onChange={(e) => setNoteTitle(e.target.value)}
               placeholder="Note title"
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
             <input
               type="text"
-              value={noteTag}
+              value={noteTag ?? ''}
               onChange={(e) => setNoteTag(e.target.value)}
               placeholder="Subject tag (e.g. Physics)"
               className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
@@ -424,7 +508,7 @@ export const ProfilePage: React.FC = () => {
             <textarea
               rows={5}
               required
-              value={noteContent}
+              value={noteContent ?? ''}
               onChange={(e) => setNoteContent(e.target.value)}
               placeholder="Write study summaries or key formulas..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -478,7 +562,7 @@ export const ProfilePage: React.FC = () => {
           >
             <h2 className="text-base font-bold text-[#0A0A0A] dark:text-white">Add Study Session</h2>
             <select
-              value={slotDay}
+              value={slotDay ?? 'Monday'}
               onChange={(e) => setSlotDay(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             >
@@ -491,13 +575,13 @@ export const ProfilePage: React.FC = () => {
             <div className="grid grid-cols-2 gap-2">
               <input
                 type="time"
-                value={slotStart}
+                value={slotStart ?? '16:00'}
                 onChange={(e) => setSlotStart(e.target.value)}
                 className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
               />
               <input
                 type="time"
-                value={slotEnd}
+                value={slotEnd ?? '17:30'}
                 onChange={(e) => setSlotEnd(e.target.value)}
                 className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
               />
@@ -505,7 +589,7 @@ export const ProfilePage: React.FC = () => {
             <input
               type="text"
               required
-              value={slotSubject}
+              value={slotSubject ?? ''}
               onChange={(e) => setSlotSubject(e.target.value)}
               placeholder="Subject or Tech Course"
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -560,15 +644,41 @@ export const ProfilePage: React.FC = () => {
           className="max-w-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-4"
         >
           <h2 className="text-lg font-bold text-[#0A0A0A] dark:text-white">{t('accountSettings')}</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Full Name
+              </label>
+              <input
+                type="text"
+                value={editName || ''}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Nickname
+              </label>
+              <input
+                type="text"
+                value={editNickname || ''}
+                onChange={(e) => setEditNickname(e.target.value)}
+                placeholder="@nickname"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
+              />
+            </div>
+          </div>
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              Full Name
+              Bio
             </label>
-            <input
-              type="text"
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
+            <textarea
+              rows={2}
+              value={editBio || ''}
+              onChange={(e) => setEditBio(e.target.value)}
+              placeholder={language === 'sw' ? 'Maelezo mafupi kukuhusu...' : 'Short bio...'}
+              className="w-full px-4 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
           </div>
           <div>
@@ -577,7 +687,7 @@ export const ProfilePage: React.FC = () => {
             </label>
             <input
               type="text"
-              value={editPhone}
+              value={editPhone || ''}
               onChange={(e) => setEditPhone(e.target.value)}
               className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
@@ -588,7 +698,7 @@ export const ProfilePage: React.FC = () => {
                 {t('educationLevelLabel')}
               </label>
               <select
-                value={editLevel}
+                value={editLevel ?? ''}
                 onChange={(e) => setEditLevel(e.target.value)}
                 className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -607,7 +717,7 @@ export const ProfilePage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={editSchool}
+                value={editSchool ?? ''}
                 onChange={(e) => setEditSchool(e.target.value)}
                 className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
@@ -620,7 +730,7 @@ export const ProfilePage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={editCombi}
+                value={editCombi ?? ''}
                 onChange={(e) => setEditCombi(e.target.value.toUpperCase())}
                 placeholder="PCM, PCB, HGL..."
                 className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm uppercase"
@@ -738,7 +848,7 @@ export const VerifyCertificatePage: React.FC = () => {
             <input
               type="text"
               required
-              value={code}
+              value={code ?? ''}
               onChange={(e) => setCode(e.target.value)}
               placeholder="SO-2026-XXXXXX"
               className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm font-mono uppercase"

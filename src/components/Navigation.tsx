@@ -50,6 +50,7 @@ export const Navigation: React.FC = () => {
     user,
     token,
     logoutUser,
+    adminUser,
   } = useApp();
 
   const [submenuOpen, setSubmenuOpen] = useState(false);
@@ -101,7 +102,13 @@ export const Navigation: React.FC = () => {
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
-  const submenuItems: { label: string; route: PageRoute; icon: React.ReactNode; techCat?: string }[] = [
+  const submenuItems: {
+    label: string;
+    route: PageRoute;
+    icon: React.ReactNode;
+    techCat?: string;
+    communityTab?: 'students' | 'feed' | 'forum' | 'trending';
+  }[] = [
     { label: t('navHome'), route: 'home', icon: <Home className="w-4 h-4" /> },
     { label: t('aboutUs'), route: 'about', icon: <Info className="w-4 h-4" /> },
     { label: t('allCategories'), route: 'learn', icon: <Layers className="w-4 h-4" /> },
@@ -116,7 +123,13 @@ export const Navigation: React.FC = () => {
       icon: <Award className="w-4 h-4" />,
     },
     { label: t('teachersPortal'), route: 'teacher', icon: <GraduationCap className="w-4 h-4" /> },
-    { label: t('studentCommunity'), route: 'community', icon: <Users className="w-4 h-4" /> },
+    {
+      label: language === 'sw' ? 'Wanachama (Online / Offline)' : 'Members Directory',
+      route: 'community',
+      communityTab: 'students',
+      icon: <Users className="w-4 h-4" />,
+    },
+    { label: t('studentCommunity'), route: 'community', communityTab: 'feed', icon: <Users className="w-4 h-4" /> },
     { label: t('educationalNews'), route: 'news', icon: <Newspaper className="w-4 h-4" /> },
     { label: t('contactUs'), route: 'contact', icon: <Phone className="w-4 h-4" /> },
     { label: t('helpCenter'), route: 'help', icon: <HelpCircle className="w-4 h-4" /> },
@@ -125,7 +138,13 @@ export const Navigation: React.FC = () => {
 
   const handleSubmenuNav = (item: (typeof submenuItems)[number]) => {
     setSubmenuOpen(false);
-    navigate(item.route, item.techCat ? { techCategory: item.techCat } : undefined);
+    if (item.techCat) {
+      navigate(item.route, { techCategory: item.techCat });
+    } else if (item.communityTab) {
+      navigate(item.route, { communityTab: item.communityTab });
+    } else {
+      navigate(item.route);
+    }
   };
 
   const bottomTabs: {
@@ -204,7 +223,7 @@ export const Navigation: React.FC = () => {
                   ['learn', t('navLearn')],
                   ['library', t('navLibrary')],
                   ['tech', t('navTech')],
-                  ['ai', t('navAi')],
+                  ['community', language === 'sw' ? 'Wanachama' : 'Members'],
                 ] as [PageRoute, string][])
               : ([
                   ['home', t('navHome')],
@@ -218,7 +237,9 @@ export const Navigation: React.FC = () => {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => navigate(key)}
+                  onClick={() =>
+                    key === 'community' ? navigate(key, { communityTab: 'students' }) : navigate(key)
+                  }
                   style={active ? { borderColor: accentColor } : undefined}
                   className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
                     active
@@ -352,7 +373,7 @@ export const Navigation: React.FC = () => {
 
                   <input
                     type="text"
-                    value={langSearch}
+                    value={langSearch ?? ''}
                     onChange={(e) => setLangSearch(e.target.value)}
                     placeholder={t('searchLanguagePlaceholder')}
                     className="w-full px-3 py-1.5 mb-2 rounded-lg bg-slate-50 dark:bg-[#0A0A0A] border border-slate-200 dark:border-neutral-700 text-xs text-[#0A0A0A] dark:text-white focus:outline-none"
@@ -562,17 +583,19 @@ export const Navigation: React.FC = () => {
                     <Award className="w-3.5 h-3.5" style={{ color: accentColor }} />
                     <span>{t('verifyCert')}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSubmenuOpen(false);
-                      navigate('admin');
-                    }}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-neutral-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-neutral-800 cursor-pointer"
-                  >
-                    <Shield className="w-3.5 h-3.5" style={{ color: accentColor }} />
-                    <span>{t('adminPortal')}</span>
-                  </button>
+                  {adminUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubmenuOpen(false);
+                        navigate('admin');
+                      }}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-neutral-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-neutral-800 cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5" style={{ color: accentColor }} />
+                      <span>{t('adminPortal')}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -627,7 +650,7 @@ export const Navigation: React.FC = () => {
               <input
                 type="text"
                 autoFocus
-                value={searchQuery}
+                value={searchQuery ?? ''}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t('searchPlaceholder')}
                 className="w-full bg-transparent text-sm text-[#0A0A0A] dark:text-white placeholder:text-slate-400 focus:outline-none"

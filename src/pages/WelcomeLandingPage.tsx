@@ -207,12 +207,6 @@ export const WelcomeLandingPage: React.FC = () => {
                 <span>{activeLanguageObj.nativeName}</span>
               </button>
             </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {language === 'sw'
-                ? 'Kumbuka: Ni lazima ujisajili au uingie kwanza ili kufungua ukurasa wa ndani wa Home (Dashibodi na Kategoria zote).'
-                : 'Note: Registration or sign-in is required to unlock the full Home dashboard and learning categories.'}
-            </p>
           </div>
 
           <div className="lg:col-span-5">

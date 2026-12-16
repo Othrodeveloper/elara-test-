@@ -368,7 +368,7 @@ export const LearnPage: React.FC = () => {
               <form onSubmit={(e) => handleSubmitComment(up.id, e)} className="flex items-center gap-2">
                 <input
                   type="text"
-                  value={draft}
+                  value={draft ?? ''}
                   onChange={(e) =>
                     setCommentDrafts((prev) => ({ ...prev, [up.id]: e.target.value }))
                   }
@@ -992,7 +992,7 @@ export const LearnPage: React.FC = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={query}
+              value={query ?? ''}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 language === 'sw'

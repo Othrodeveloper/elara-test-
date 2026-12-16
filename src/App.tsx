@@ -3,6 +3,8 @@ import { AppProvider, useApp } from './context/AppContext.tsx';
 import { SplashScreen, LanguageSelectorScreen } from './components/SplashAndLanguage.tsx';
 import { Navigation } from './components/Navigation.tsx';
 import { Footer } from './components/Footer.tsx';
+import { FloatingSupportWidget } from './components/FloatingSupportWidget.tsx';
+import { ChannelFollowModal } from './components/ChannelFollowModal.tsx';
 import { WelcomeLandingPage } from './pages/WelcomeLandingPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { LearnPage } from './pages/LearnPage.tsx';
@@ -23,7 +25,7 @@ import {
 } from './pages/ExtraPages.tsx';
 
 const OThroNekamShell: React.FC = () => {
-  const { route, hasChosenLanguage, user } = useApp();
+  const { route, hasChosenLanguage, user, sessionChecked } = useApp();
   const [showSplash, setShowSplash] = useState<boolean>(() => {
     return sessionStorage.getItem('othronekam_splash_done') !== '1';
   });
@@ -43,8 +45,17 @@ const OThroNekamShell: React.FC = () => {
     return <LanguageSelectorScreen />;
   }
 
+  // Wait for initial session check so signed-in users open straight inside their account
+  if (!sessionChecked && !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAFAFA] dark:bg-[#0A0A0A]">
+        <div className="w-8 h-8 rounded-full border-2 border-slate-300 dark:border-neutral-700 border-t-[var(--brand-accent)] animate-spin" />
+      </div>
+    );
+  }
+
   const renderPage = () => {
-    // Public routes accessible before sign-in
+    // Public routes accessible anytime
     switch (route) {
       case 'verify':
         return <VerifyCertificatePage />;
@@ -61,9 +72,9 @@ const OThroNekamShell: React.FC = () => {
       case 'settings':
         return <SettingsPage />;
       case 'login':
-        return <LoginPage />;
+        return user ? <HomePage /> : <LoginPage />;
       case 'register':
-        return <RegisterPage />;
+        return user ? <HomePage /> : <RegisterPage />;
       default:
         break;
     }
@@ -107,8 +118,10 @@ const OThroNekamShell: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0A0A0A] text-[#0A0A0A] dark:text-slate-100">
       <Navigation />
-      <main className={route === 'home' ? 'flex-1 pb-8' : 'flex-1 pb-24'}>{renderPage()}</main>
+      <main className={route === 'home' ? 'flex-1 pb-24' : 'flex-1 pb-24'}>{renderPage()}</main>
       {showWelcomeFooter && <Footer />}
+      <FloatingSupportWidget />
+      <ChannelFollowModal />
     </div>
   );
 };

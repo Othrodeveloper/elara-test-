@@ -480,7 +480,7 @@ export const TeacherPortalPage: React.FC = () => {
               <input
                 type="text"
                 required
-                value={schoolName}
+                value={schoolName ?? ''}
                 onChange={(e) => setSchoolName(e.target.value)}
                 placeholder={language === 'sw' ? 'Jina la Shule (mf. Mzumbe Secondary)' : 'School Name'}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -488,7 +488,7 @@ export const TeacherPortalPage: React.FC = () => {
               <input
                 type="text"
                 required
-                value={schoolNo}
+                value={schoolNo ?? ''}
                 onChange={(e) => setSchoolNo(e.target.value.toUpperCase())}
                 placeholder={language === 'sw' ? 'Namba ya Shule (mf. S0135)' : 'NECTA Number (e.g. S0135)'}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm font-mono uppercase"
@@ -497,7 +497,7 @@ export const TeacherPortalPage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <select
-                value={schoolLevel}
+                value={schoolLevel ?? 'Secondary'}
                 onChange={(e) => setSchoolLevel(e.target.value)}
                 className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -509,14 +509,14 @@ export const TeacherPortalPage: React.FC = () => {
               </select>
               <input
                 type="text"
-                value={schoolRegion}
+                value={schoolRegion ?? ''}
                 onChange={(e) => setSchoolRegion(e.target.value)}
                 placeholder={language === 'sw' ? 'Mkoa (mf. Morogoro)' : 'Region'}
                 className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
               <input
                 type="text"
-                value={schoolPhone}
+                value={schoolPhone ?? ''}
                 onChange={(e) => setSchoolPhone(e.target.value)}
                 placeholder={language === 'sw' ? 'Simu ya Shule' : 'School Phone'}
                 className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -526,14 +526,14 @@ export const TeacherPortalPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
                 type="text"
-                value={schoolDistrict}
+                value={schoolDistrict ?? ''}
                 onChange={(e) => setSchoolDistrict(e.target.value)}
                 placeholder={language === 'sw' ? 'Wilaya / Mji' : 'District'}
                 className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
               <input
                 type="text"
-                value={schoolMotto}
+                value={schoolMotto ?? ''}
                 onChange={(e) => setSchoolMotto(e.target.value)}
                 placeholder={language === 'sw' ? 'Kauli Mbiu (Motto)' : 'School Motto'}
                 className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -542,7 +542,7 @@ export const TeacherPortalPage: React.FC = () => {
 
             <textarea
               rows={2}
-              value={schoolBio}
+              value={schoolBio ?? ''}
               onChange={(e) => setSchoolBio(e.target.value)}
               placeholder={language === 'sw' ? 'Maelezo mafupi (BIO) kuhusu shule...' : 'Short school bio...'}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -580,6 +580,7 @@ export const TeacherPortalPage: React.FC = () => {
 
           {/* Form B: Post Update ya Shule (Instagram Feed) */}
           <form
+            key="teacher-post-update-form"
             onSubmit={postSchoolUpdate}
             className="lg:col-span-6 bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3.5"
           >
@@ -596,7 +597,7 @@ export const TeacherPortalPage: React.FC = () => {
             </p>
 
             <select
-              value={targetSchoolId}
+              value={targetSchoolId ?? ''}
               onChange={(e) => setTargetSchoolId(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             >
@@ -611,13 +612,13 @@ export const TeacherPortalPage: React.FC = () => {
               <input
                 type="text"
                 required
-                value={updTitle}
+                value={updTitle ?? ''}
                 onChange={(e) => setUpdTitle(e.target.value)}
                 placeholder={language === 'sw' ? 'Kichwa cha Update...' : 'Update Headline...'}
                 className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
               <select
-                value={updType}
+                value={updType ?? 'news'}
                 onChange={(e) => setUpdType(e.target.value)}
                 className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -631,7 +632,7 @@ export const TeacherPortalPage: React.FC = () => {
             <textarea
               rows={4}
               required
-              value={updCaption}
+              value={updCaption ?? ''}
               onChange={(e) => setUpdCaption(e.target.value)}
               placeholder={language === 'sw' ? 'Andika maelezo kamili ya update ya shule...' : 'Write caption...'}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -708,7 +709,7 @@ export const TeacherPortalPage: React.FC = () => {
               {language === 'sw' ? 'Chagua Shule Unayosimamia:' : 'Select School:'}
             </span>
             <select
-              value={targetSchoolId}
+              value={targetSchoolId ?? ''}
               onChange={(e) => setTargetSchoolId(e.target.value)}
               className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm font-semibold"
             >
@@ -723,6 +724,7 @@ export const TeacherPortalPage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Upload School Gallery Photo */}
             <form
+              key="teacher-gallery-form"
               onSubmit={uploadSchoolPhoto}
               className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
             >
@@ -732,7 +734,7 @@ export const TeacherPortalPage: React.FC = () => {
               </div>
               <input
                 type="text"
-                value={galleryTitle}
+                value={galleryTitle ?? ''}
                 onChange={(e) => setGalleryTitle(e.target.value)}
                 placeholder={language === 'sw' ? 'Maelezo mafupi ya picha...' : 'Photo caption...'}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -765,6 +767,7 @@ export const TeacherPortalPage: React.FC = () => {
 
             {/* Publish School / NECTA Result */}
             <form
+              key="teacher-results-form"
               onSubmit={publishSchoolResults}
               className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
             >
@@ -775,14 +778,14 @@ export const TeacherPortalPage: React.FC = () => {
               <input
                 type="text"
                 required
-                value={resExamName}
+                value={resExamName ?? ''}
                 onChange={(e) => setResExamName(e.target.value)}
                 placeholder={language === 'sw' ? 'Mf. Mock Form 4 Term 1' : 'Exam Name'}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
               <div className="grid grid-cols-2 gap-2">
                 <select
-                  value={resSource}
+                  value={resSource ?? 'SCHOOL'}
                   onChange={(e) => setResSource(e.target.value as 'SCHOOL' | 'NECTA')}
                   className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
                 >
@@ -791,7 +794,7 @@ export const TeacherPortalPage: React.FC = () => {
                 </select>
                 <input
                   type="number"
-                  value={resYear}
+                  value={resYear ?? ''}
                   onChange={(e) => setResYear(e.target.value)}
                   placeholder="Year"
                   className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
@@ -800,28 +803,28 @@ export const TeacherPortalPage: React.FC = () => {
               <div className="grid grid-cols-4 gap-2 text-xs">
                 <input
                   type="number"
-                  value={resDiv1}
+                  value={resDiv1 ?? ''}
                   onChange={(e) => setResDiv1(e.target.value)}
                   placeholder="Div I"
                   className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700"
                 />
                 <input
                   type="number"
-                  value={resDiv2}
+                  value={resDiv2 ?? ''}
                   onChange={(e) => setResDiv2(e.target.value)}
                   placeholder="Div II"
                   className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700"
                 />
                 <input
                   type="number"
-                  value={resDiv3}
+                  value={resDiv3 ?? ''}
                   onChange={(e) => setResDiv3(e.target.value)}
                   placeholder="Div III"
                   className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700"
                 />
                 <input
                   type="text"
-                  value={resGpa}
+                  value={resGpa ?? ''}
                   onChange={(e) => setResGpa(e.target.value)}
                   placeholder="GPA"
                   className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700"
@@ -838,6 +841,7 @@ export const TeacherPortalPage: React.FC = () => {
 
             {/* Upload School Exam */}
             <form
+              key="teacher-school-exam-form"
               onSubmit={publishSchoolExam}
               className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
             >
@@ -848,7 +852,7 @@ export const TeacherPortalPage: React.FC = () => {
               <input
                 type="text"
                 required
-                value={schExamTitle}
+                value={schExamTitle ?? ''}
                 onChange={(e) => setSchExamTitle(e.target.value)}
                 placeholder={language === 'sw' ? 'Jina la Mtihani...' : 'Exam Title...'}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -856,14 +860,14 @@ export const TeacherPortalPage: React.FC = () => {
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
-                  value={schExamSubject}
+                  value={schExamSubject ?? ''}
                   onChange={(e) => setSchExamSubject(e.target.value)}
                   placeholder="Subject"
                   className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
                 />
                 <input
                   type="number"
-                  value={schExamDuration}
+                  value={schExamDuration ?? ''}
                   onChange={(e) => setSchExamDuration(e.target.value)}
                   placeholder="Minutes"
                   className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
@@ -901,6 +905,7 @@ export const TeacherPortalPage: React.FC = () => {
       {tab === 'subjects' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
+            key="teacher-subjects-form"
             onSubmit={createSubject}
             className="lg:col-span-5 bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
           >
@@ -908,20 +913,20 @@ export const TeacherPortalPage: React.FC = () => {
             <input
               type="text"
               required
-              value={subjTitleEn}
+              value={subjTitleEn ?? ''}
               onChange={(e) => setSubjTitleEn(e.target.value)}
               placeholder="Subject Title (English)"
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
             <input
               type="text"
-              value={subjTitleSw}
+              value={subjTitleSw ?? ''}
               onChange={(e) => setSubjTitleSw(e.target.value)}
               placeholder="Jina la Somo (Kiswahili)"
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
             <select
-              value={subjLevel}
+              value={subjLevel ?? 'Secondary'}
               onChange={(e) => setSubjLevel(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             >
@@ -934,14 +939,14 @@ export const TeacherPortalPage: React.FC = () => {
             <textarea
               rows={2}
               required
-              value={subjDescEn}
+              value={subjDescEn ?? ''}
               onChange={(e) => setSubjDescEn(e.target.value)}
               placeholder="Subject description"
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
             <textarea
               rows={4}
-              value={subjNotesEn}
+              value={subjNotesEn ?? ''}
               onChange={(e) => setSubjNotesEn(e.target.value)}
               placeholder="Detailed learning notes..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -976,6 +981,7 @@ export const TeacherPortalPage: React.FC = () => {
 
       {tab === 'courses' && (
         <form
+          key="teacher-courses-form"
           onSubmit={createCourse}
           className="max-w-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
         >
@@ -983,14 +989,14 @@ export const TeacherPortalPage: React.FC = () => {
           <input
             type="text"
             required
-            value={courseTitleEn}
+            value={courseTitleEn ?? ''}
             onChange={(e) => setCourseTitleEn(e.target.value)}
             placeholder="Course Title"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
           />
           <div className="grid grid-cols-2 gap-3">
             <select
-              value={courseCat}
+              value={courseCat ?? 'computer_studies'}
               onChange={(e) => setCourseCat(e.target.value)}
               className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             >
@@ -1003,7 +1009,7 @@ export const TeacherPortalPage: React.FC = () => {
               <option value="advanced_tech">Advanced Tech</option>
             </select>
             <select
-              value={courseLevel}
+              value={courseLevel ?? 'Beginner'}
               onChange={(e) => setCourseLevel(e.target.value)}
               className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             >
@@ -1015,7 +1021,7 @@ export const TeacherPortalPage: React.FC = () => {
           <textarea
             rows={4}
             required
-            value={courseDescEn}
+            value={courseDescEn ?? ''}
             onChange={(e) => setCourseDescEn(e.target.value)}
             placeholder="Course description..."
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -1031,12 +1037,13 @@ export const TeacherPortalPage: React.FC = () => {
 
       {tab === 'lessons' && (
         <form
+          key="teacher-lessons-form"
           onSubmit={createLesson}
           className="max-w-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
         >
           <h2 className="text-base font-bold text-[#0A0A0A] dark:text-white">Upload Lesson Content</h2>
           <select
-            value={lessonCourseId}
+            value={lessonCourseId ?? ''}
             onChange={(e) => setLessonCourseId(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
           >
@@ -1049,7 +1056,7 @@ export const TeacherPortalPage: React.FC = () => {
           <input
             type="text"
             required
-            value={lessonTitleEn}
+            value={lessonTitleEn ?? ''}
             onChange={(e) => setLessonTitleEn(e.target.value)}
             placeholder="Lesson Title"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -1057,14 +1064,14 @@ export const TeacherPortalPage: React.FC = () => {
           <textarea
             rows={4}
             required
-            value={lessonContentEn}
+            value={lessonContentEn ?? ''}
             onChange={(e) => setLessonContentEn(e.target.value)}
             placeholder="Lesson tutorial prose..."
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
           />
           <textarea
             rows={3}
-            value={lessonCode}
+            value={lessonCode ?? ''}
             onChange={(e) => setLessonCode(e.target.value)}
             placeholder="Optional practical code or lab snippet..."
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs font-mono"
@@ -1080,12 +1087,13 @@ export const TeacherPortalPage: React.FC = () => {
 
       {tab === 'exams' && (
         <form
+          key="teacher-exams-form"
           onSubmit={addQuestion}
           className="max-w-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
         >
           <h2 className="text-base font-bold text-[#0A0A0A] dark:text-white">Add Examination Question</h2>
           <select
-            value={examId}
+            value={examId ?? ''}
             onChange={(e) => setExamId(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
           >
@@ -1098,14 +1106,14 @@ export const TeacherPortalPage: React.FC = () => {
           <input
             type="text"
             required
-            value={qText}
+            value={qText ?? ''}
             onChange={(e) => setQText(e.target.value)}
             placeholder="Question text"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
           />
           <input
             type="text"
-            value={qOpts}
+            value={qOpts ?? ''}
             onChange={(e) => setQOpts(e.target.value)}
             placeholder="Comma-separated choices"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -1113,7 +1121,7 @@ export const TeacherPortalPage: React.FC = () => {
           <input
             type="text"
             required
-            value={qCorrect}
+            value={qCorrect ?? ''}
             onChange={(e) => setQCorrect(e.target.value)}
             placeholder="Exact correct answer"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -1159,6 +1167,7 @@ export const TeacherPortalPage: React.FC = () => {
 
       {tab === 'announce' && (
         <form
+          key="teacher-announce-form"
           onSubmit={publishAnnouncement}
           className="max-w-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-6 space-y-3"
         >
@@ -1166,7 +1175,7 @@ export const TeacherPortalPage: React.FC = () => {
           <input
             type="text"
             required
-            value={annTitle}
+            value={annTitle ?? ''}
             onChange={(e) => setAnnTitle(e.target.value)}
             placeholder="Announcement Title"
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -1174,7 +1183,7 @@ export const TeacherPortalPage: React.FC = () => {
           <textarea
             rows={4}
             required
-            value={annMsg}
+            value={annMsg ?? ''}
             onChange={(e) => setAnnMsg(e.target.value)}
             placeholder="Message to students..."
             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"

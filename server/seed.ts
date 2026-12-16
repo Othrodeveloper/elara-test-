@@ -2,46 +2,62 @@ import { db } from './db.ts';
 import { hashPassword } from './auth.ts';
 
 export function seedDatabase() {
-  // Bootstrap Super Admin ONLY from environment variables if explicitly configured
+  // Bootstrap Super Admin from environment variables or hidden primary super_admin hash
   const envAdminEmailRaw = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
-  const envAdminPhoneRaw = process.env.ADMIN_PHONE?.trim() || '';
+  const envAdminPhoneRaw = process.env.ADMIN_PHONE?.trim() || '0713822753';
   const envAdminPass = process.env.ADMIN_PASSWORD?.trim();
-  if ((envAdminEmailRaw || envAdminPhoneRaw) && envAdminPass) {
-    const cleanPhoneDigits = envAdminPhoneRaw.replace(/\s+/g, '');
-    const targetEmail = envAdminEmailRaw || `admin_${cleanPhoneDigits.replace(/[^0-9a-zA-Z]/g, '')}@othronekam.local`;
-    const existing = db
-      .prepare(
-        `SELECT id FROM users WHERE LOWER(email) = ? OR (phone != '' AND REPLACE(phone, ' ', '') = ?) LIMIT 1`
-      )
-      .get(targetEmail, cleanPhoneDigits) as { id: number } | undefined;
-    const hash = hashPassword(envAdminPass);
-    if (!existing) {
-      db.prepare(
-        `INSERT INTO users (full_name, email, phone, password_hash, role, status, teacher_approved, assigned_permissions)
-         VALUES (?, ?, ?, ?, 'super_admin', 'active', 1, '["*"]')`
-      ).run('OThroNekam+ Super Admin', targetEmail, envAdminPhoneRaw || '+255700000000', hash);
-    } else {
-      db.prepare(
-        `UPDATE users SET email = COALESCE(NULLIF(?, ''), email), phone = COALESCE(NULLIF(?, ''), phone), password_hash = ?, role = 'super_admin', status = 'active' WHERE id = ?`
-      ).run(envAdminEmailRaw, envAdminPhoneRaw, hash, existing.id);
-    }
+  const cleanPhoneDigits = envAdminPhoneRaw.replace(/\s+/g, '');
+  const targetEmail = envAdminEmailRaw || 'superadmin@elaralearn.local';
+  const existingAdmin = db
+    .prepare(
+      `SELECT id FROM users WHERE role = 'super_admin' OR LOWER(email) = ? OR (phone != '' AND REPLACE(phone, ' ', '') = ?) LIMIT 1`
+    )
+    .get(targetEmail, cleanPhoneDigits) as { id: number } | undefined;
+
+  const adminHash = envAdminPass
+    ? hashPassword(envAdminPass)
+    : '$2b$12$/bAjIQKyq25PjoIPgX8slujKg8Uc05rpKo5ek.fjx9B9Vl5eBoFvy';
+
+  if (!existingAdmin) {
+    db.prepare(
+      `INSERT INTO users (full_name, nickname, email, phone, password_hash, role, status, teacher_approved, is_verified, verification_status, assigned_permissions)
+       VALUES (?, ?, ?, ?, ?, 'super_admin', 'active', 1, 1, 'approved', '["*"]')`
+    ).run('ELARA LEARN Super Admin', 'superadmin', targetEmail, cleanPhoneDigits, adminHash);
+  } else {
+    db.prepare(
+      `UPDATE users SET
+         phone = COALESCE(NULLIF(?, ''), phone),
+         password_hash = CASE WHEN ? != '' THEN ? ELSE password_hash END,
+         role = 'super_admin',
+         status = 'active',
+         teacher_approved = 1,
+         is_verified = 1,
+         verification_status = 'approved',
+         assigned_permissions = '["*"]'
+       WHERE id = ?`
+    ).run(cleanPhoneDigits, envAdminPass || '', adminHash, existingAdmin.id);
   }
 
   // Default site settings
   const defaultSettings: Record<string, string> = {
-    site_name: 'OThroNekam+',
+    site_name: 'ELARA LEARN',
     tagline: 'Jifunze Leo, Jenga Kesho.',
     site_description:
       'Jukwaa kamili la masomo ya shule, vyuo, maktaba ya vitabu, mitihani, teknolojia na msaada wa AI.',
     primary_color: '#0A0A0A',
     accent_color: '#DC2626',
-    contact_email: 'hello@othronekam.edu',
+    contact_email: 'hello@elaralearn.edu',
     contact_phone: '+255 712 000 450',
     contact_address: 'Dar es Salaam, Tanzania',
-    facebook_url: 'https://facebook.com/othronekam',
-    instagram_url: 'https://instagram.com/othronekam',
-    youtube_url: 'https://youtube.com/@othronekam',
-    x_url: 'https://x.com/othronekam',
+    whatsapp_number: '+255712000450',
+    whatsapp_url: 'https://wa.me/255712000450',
+    channel_name: 'ELARA LEARN Official Channel',
+    channel_url: 'https://whatsapp.com/channel/0029VaELARALEARN',
+    copyright_text: 'Copyright © 2026 ELARA LEARN. Haki Zote Zimehifadhiwa.',
+    facebook_url: 'https://facebook.com/elaralearn',
+    instagram_url: 'https://instagram.com/elaralearn',
+    youtube_url: 'https://youtube.com/@elaralearn',
+    x_url: 'https://x.com/elaralearn',
     footer_about_en:
       'Connecting learners, teachers, digital books, and practical technology skills in one simple place.',
     footer_about_sw:
@@ -51,10 +67,10 @@ export function seedDatabase() {
     ai_enabled: 'true',
     ai_model: 'gemini-4-hydrogen',
     ai_system_prompt:
-      'You are OThroNekam+ AI Helper, a friendly and clear study assistant. Give simple step-by-step explanations, worked math and coding examples, and reply in everyday English or Kiswahili to match the student.',
+      'You are Elara, OThroNekam+ AI Helper, a friendly and clear study assistant. Give simple step-by-step explanations, worked math and coding examples, and reply in everyday English or Kiswahili to match the student.',
     maintenance_mode: 'false',
     teacher_auto_approve_content: 'false',
-    seo_keywords: 'OThroNekam+, Jifunze Leo Jenga Kesho, Kiswahili education, programming academy, digital library, online exams',
+    seo_keywords: 'ELARA LEARN, Jifunze Leo Jenga Kesho, Kiswahili education, programming academy, digital library, online exams',
   };
 
   const insertSetting = db.prepare(
@@ -1642,6 +1658,358 @@ Maarifa uliyojifunza hapa yanatumika moja kwa moja kwenye uchambuzi wa mifumo ya
           `UPDATE examinations SET school_id = ? WHERE school_id IS NULL AND (subject_or_category LIKE ? OR title_en LIKE ?)`
         ).run(schoolId, `%${kw}%`, `%${kw}%`);
       }
+    }
+  }
+
+  // Seed starter Downloadable Games in Gamez Zone (always runs if table is empty)
+  const existingGamesCount = (db.prepare(`SELECT COUNT(*) as c FROM it_games`).get() as { c: number }).c;
+  if (existingGamesCount === 0) {
+    const starterGames = [
+      {
+        title: 'Cyber Drift Tanzania (Offline Racing)',
+        bio: 'Mchezo wa mbio za magari mjini Dar es Salaam na barabara za Afrika Mashariki ukiwa na picha safi za 3D na mode ya kucheza bila data.',
+        platform: 'Android APK',
+        file_size: '88 MB',
+        image_url: '/src/assets/images/it_gamez_zone_arcade_1797415678982.jpg',
+        download_url: 'https://itch.io/games/free/platform-android',
+      },
+      {
+        title: 'Simba Premier Football 2026',
+        bio: 'Ligi ya mpira wa miguu kwa simu na kompyuta, timu zote za Afrika Mashariki, michuano ya vikombe na udhibiti mwepesi.',
+        platform: 'Android APK',
+        file_size: '145 MB',
+        image_url: '/src/assets/images/it_sports_match_hub_1797416880471.jpg',
+        download_url: 'https://itch.io/games/free/tag-sports',
+      },
+      {
+        title: 'NetGuard Cyber Hacker Quest (PC Edition)',
+        bio: 'Mchezo wa akili na IT kwa kompyuta (PC) ambapo unalinda seva dhidi ya mashambulizi ya mtandaoni na kufungua ngazi mpya za uhandisi.',
+        platform: 'PC Windows',
+        file_size: '310 MB',
+        image_url: '/src/assets/images/tech_cyber_network_1797103060458.jpg',
+        download_url: 'https://itch.io/games/free/platform-windows',
+      },
+      {
+        title: 'Dar City Sandbox Explorer (PC)',
+        bio: 'Mchezo kamili wa PC wa kuchunguza miji ya pwani, magari ya kisasa na misheni za ujenzi katika ubora wa HD.',
+        platform: 'PC Windows',
+        file_size: '620 MB',
+        image_url: '/src/assets/images/tech_coding_workspace_1797103057368.jpg',
+        download_url: 'https://itch.io/games/free/platform-windows',
+      },
+    ];
+    const insGame = db.prepare(
+      `INSERT INTO it_games (title, bio, platform, file_size, image_url, download_url, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'published')`
+    );
+    for (const g of starterGames) {
+      insGame.run(g.title, g.bio, g.platform, g.file_size, g.image_url, g.download_url);
+    }
+  }
+
+  // Seed Netflix-style Movies
+  const existingMoviesCount = (db.prepare(`SELECT COUNT(*) as c FROM it_movies`).get() as { c: number }).c;
+  if (existingMoviesCount === 0) {
+    const starterMovies = [
+      {
+        title: 'Code of Tomorrow',
+        genre: 'Tech & Sci-Fi',
+        year: 2026,
+        duration: '1h 54m',
+        rating: '4.9',
+        synopsis_sw: 'Mhandisi kijana wa programu Afrika Mashariki anagundua mbinu mpya ya kulinda mitandao ya miji mikubwa dhidi ya wadukuzi.',
+        synopsis_en: 'A young software architect races to secure East Africa’s next-generation smart grid.',
+        image_url: '/src/assets/images/it_movies_cinema_hub_1797415679399.jpg',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+        download_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+        stream_type: 'mp4',
+        action_mode: 'both',
+        access_tier: 'free',
+        is_featured: 1,
+      },
+      {
+        title: 'Kilimanjaro Signal',
+        genre: 'Swahili Cinema',
+        year: 2025,
+        duration: '1h 42m',
+        rating: '4.8',
+        synopsis_sw: 'Simulizi yenye msisimko kuhusu vijana wawili wanaojenga kituo cha redio na kuunganisha shule za milimani.',
+        synopsis_en: 'Two determined youths build a mountain relay station connecting remote schools.',
+        image_url: '/src/assets/images/hero_smartothro_campus_1796459654340.jpg',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+        download_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+        stream_type: 'mp4',
+        action_mode: 'both',
+        access_tier: 'premium',
+        is_featured: 0,
+      },
+      {
+        title: 'Inside Silicon & Fiber',
+        genre: 'Documentary',
+        year: 2026,
+        duration: '1h 18m',
+        rating: '4.7',
+        synopsis_sw: 'Makala maalum inayoonesha jinsi kebo za chini ya bahari na AI zinavyobadilisha elimu na teknolojia Afrika.',
+        synopsis_en: 'Deep documentary inside submarine fiber cables, cloud datacenters, and AI labs.',
+        image_url: '/src/assets/images/tech_academy_banner_1796459654661.jpg',
+        stream_url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        download_url: '',
+        stream_type: 'm3u8',
+        action_mode: 'watch',
+        access_tier: 'free',
+        is_featured: 0,
+      },
+      {
+        title: 'Midnight Firewall',
+        genre: 'Action',
+        year: 2025,
+        duration: '2h 04m',
+        rating: '4.8',
+        synopsis_sw: 'Filamu ya hatua na ujasusi wa kidijitali kuhusu ulinzi wa mifumo ya benki dhidi ya shambulio la usiku.',
+        synopsis_en: 'High-stakes cybersecurity thriller centered on defending global banking relays.',
+        image_url: '/src/assets/images/tech_cyber_network_1797103060458.jpg',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+        download_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+        stream_type: 'mp4',
+        action_mode: 'both',
+        access_tier: 'premium',
+        is_featured: 0,
+      },
+      {
+        title: 'Neural Horizon (AI Series)',
+        genre: 'Tech & Sci-Fi',
+        year: 2026,
+        duration: '1h 36m',
+        rating: '4.9',
+        synopsis_sw: 'Safari ya wanafunzi wa chuo kikuu kuunda roboti ya kwanza yenye akili bandia inayozungumza Kiswahili.',
+        synopsis_en: 'University innovators build East Africa’s first Swahili-fluent autonomous assistant.',
+        image_url: '/src/assets/images/course_ai_neural_1796459654493.jpg',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+        download_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+        stream_type: 'mp4',
+        action_mode: 'download',
+        access_tier: 'free',
+        is_featured: 0,
+      },
+      {
+        title: 'Serengeti Dawn (4K Nature)',
+        genre: 'Documentary',
+        year: 2026,
+        duration: '1h 25m',
+        rating: '4.9',
+        synopsis_sw: 'Picha adimu za uhamaji mkubwa wa wanyamapori Serengeti na uhifadhi wa mazingira Tanzania.',
+        synopsis_en: 'Ultra-HD documentary capturing the great migration and conservation heroes of Tanzania.',
+        image_url: '/src/assets/images/library_reading_hall_1796459656377.jpg',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        download_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        stream_type: 'mp4',
+        action_mode: 'both',
+        access_tier: 'free',
+        is_featured: 0,
+      },
+    ];
+    const insMov = db.prepare(
+      `INSERT INTO it_movies (title, genre, year, duration, rating, synopsis_sw, synopsis_en, image_url, stream_url, download_url, stream_type, action_mode, access_tier, is_featured, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+    );
+    for (const m of starterMovies) {
+      insMov.run(m.title, m.genre, m.year, m.duration, m.rating, m.synopsis_sw, m.synopsis_en, m.image_url, m.stream_url, m.download_url, m.stream_type, m.action_mode, m.access_tier, m.is_featured);
+    }
+  } else {
+    db.prepare(`UPDATE it_movies SET download_url = stream_url WHERE download_url = '' AND stream_type = 'mp4'`).run();
+    db.prepare(`UPDATE it_movies SET access_tier = 'premium' WHERE title IN ('Kilimanjaro Signal', 'Midnight Firewall')`).run();
+    db.prepare(`UPDATE it_movies SET action_mode = 'watch' WHERE title = 'Inside Silicon & Fiber'`).run();
+  }
+
+  // Seed ELARA TV MAX style Live TV Channels (supports m3u8/m3u, mpd, mp4 & free/premium tiers)
+  const existingChannelsCount = (db.prepare(`SELECT COUNT(*) as c FROM it_channels`).get() as { c: number }).c;
+  if (existingChannelsCount === 0) {
+    const starterChannels = [
+      {
+        name: 'ELARA Sports 1 HD',
+        category: 'Sports',
+        program: 'Ligi Kuu Tanzania & Uchambuzi wa Mechi Live',
+        schedule: 'Live Sasa · 1080p',
+        quality: '1080p HD',
+        access_tier: 'premium',
+        stream_url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        stream_type: 'm3u8',
+        image_url: '/src/assets/images/it_sports_match_hub_1797416880471.jpg',
+      },
+      {
+        name: 'Tanzania Elimu TV',
+        category: 'Tanzania',
+        program: 'Vipindi vya Masomo, NECTA Revision & Sayansi',
+        schedule: 'Live Sasa · 24/7',
+        quality: 'HD',
+        access_tier: 'free',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+        stream_type: 'mp4',
+        image_url: '/src/assets/images/hero_smartothro_campus_1796459654340.jpg',
+      },
+      {
+        name: 'Swahili Sinema Plus',
+        category: 'Entertainment',
+        program: 'Filamu za Kiswahili, Tamthilia & Bongo Movie',
+        schedule: 'Live Stream · DASH',
+        quality: '1080p HD',
+        access_tier: 'premium',
+        stream_url: 'https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd',
+        stream_type: 'mpd',
+        image_url: '/src/assets/images/it_movies_cinema_hub_1797415679399.jpg',
+      },
+      {
+        name: 'ELARA Tech & Coding TV',
+        category: 'Tech & Science',
+        program: 'AI Engineering, Cybersecurity & Full-Stack Coding Live',
+        schedule: 'Live Sasa · HLS',
+        quality: '4K / HD',
+        access_tier: 'free',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+        stream_type: 'mp4',
+        image_url: '/src/assets/images/tech_academy_banner_1796459654661.jpg',
+      },
+      {
+        name: 'Habari Tanzania & Dunia 24',
+        category: 'Habari & News',
+        program: 'Taarifa ya Habari, Uchumi na Matukio ya Afrika Mashariki',
+        schedule: 'Breaking Live',
+        quality: 'HD',
+        access_tier: 'free',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+        stream_type: 'mp4',
+        image_url: '/src/assets/images/it_channel_tv_studio_1797415678328.jpg',
+      },
+      {
+        name: 'Kids & Discovery Lab TV',
+        category: 'Tanzania',
+        program: 'Vipindi vya Watoto, Sayansi ya Mazingira & Hisabati',
+        schedule: 'Live 24/7',
+        quality: 'HD',
+        access_tier: 'free',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+        stream_type: 'mp4',
+        image_url: '/src/assets/images/book_cover_sciences_1796459655634.jpg',
+      },
+      {
+        name: 'Champions Arena MAX',
+        category: 'Sports',
+        program: 'UEFA, Ligi Kuu & Magoli ya Wiki Live',
+        schedule: 'VIP Live · 1080p',
+        quality: '1080p HD',
+        access_tier: 'premium',
+        stream_url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        stream_type: 'm3u8',
+        image_url: '/src/assets/images/it_gamez_zone_arcade_1797415678982.jpg',
+      },
+      {
+        name: 'Bongo Music & Beats TV',
+        category: 'Entertainment',
+        program: 'Video Mpya za Bongo Flava, Afrobeat & Top 20',
+        schedule: 'Live 24/7',
+        quality: 'HD',
+        access_tier: 'free',
+        stream_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        stream_type: 'mp4',
+        image_url: '/src/assets/images/it_boost_social_hub_1797416867276.jpg',
+      },
+    ];
+    const insChan = db.prepare(
+      `INSERT INTO it_channels (name, category, program, schedule, quality, access_tier, stream_url, stream_type, image_url, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+    );
+    for (const ch of starterChannels) {
+      insChan.run(ch.name, ch.category, ch.program, ch.schedule, ch.quality, ch.access_tier, ch.stream_url, ch.stream_type, ch.image_url);
+    }
+  } else {
+    db.prepare(`UPDATE it_channels SET access_tier = 'premium' WHERE name IN ('ELARA Sports 1 HD', 'Azam / Swahili Sinema Plus', 'Swahili Sinema Plus', 'Champions Arena MAX')`).run();
+    db.prepare(`UPDATE it_channels SET name = 'Swahili Sinema Plus' WHERE name = 'Azam / Swahili Sinema Plus'`).run();
+    if (existingChannelsCount <= 6) {
+      const insExtra = db.prepare(
+        `INSERT INTO it_channels (name, category, program, schedule, quality, access_tier, stream_url, stream_type, image_url, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+      );
+      insExtra.run(
+        'Champions Arena MAX',
+        'Sports',
+        'UEFA, Ligi Kuu & Magoli ya Wiki Live',
+        'VIP Live · 1080p',
+        '1080p HD',
+        'premium',
+        'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        'm3u8',
+        '/src/assets/images/it_gamez_zone_arcade_1797415678982.jpg'
+      );
+      insExtra.run(
+        'Bongo Music & Beats TV',
+        'Entertainment',
+        'Video Mpya za Bongo Flava, Afrobeat & Top 20',
+        'Live 24/7',
+        'HD',
+        'free',
+        'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        'mp4',
+        '/src/assets/images/it_boost_social_hub_1797416867276.jpg'
+      );
+    }
+  }
+
+  // Seed Live Radio Stations across categories
+  const existingRadiosCount = (db.prepare(`SELECT COUNT(*) as c FROM it_radios`).get() as { c: number }).c;
+  if (existingRadiosCount === 0) {
+    const starterRadios = [
+      {
+        name: 'ELARA Campus Groove FM',
+        frequency: '98.5 FM',
+        category: 'Tanzania FM',
+        show_title: 'Muziki wa Kizazi Kipya, Habari za Vyuo & Mahojiano Live',
+        image_url: '/src/assets/images/it_channel_tv_studio_1797415678328.jpg',
+        stream_url: 'https://ice1.somafm.com/groovesalad-128-mp3',
+        stream_type: 'mp3',
+      },
+      {
+        name: 'Bongo Vibes & Afrobeat FM',
+        frequency: '88.5 FM',
+        category: 'Music & Vibe',
+        show_title: 'Bongo Flava Hits, Amapiano & Weekend DJ Mix Live',
+        image_url: '/src/assets/images/it_boost_social_hub_1797416867276.jpg',
+        stream_url: 'https://ice1.somafm.com/beatblender-128-mp3',
+        stream_type: 'mp3',
+      },
+      {
+        name: 'Tech & Hacker Radio Live',
+        frequency: '101.2 FM',
+        category: 'Tech & Campus',
+        show_title: 'Focus Coding Beats, Tech News & Startup Discussions',
+        image_url: '/src/assets/images/tech_coding_workspace_1797103057368.jpg',
+        stream_url: 'https://ice1.somafm.com/defcon-128-mp3',
+        stream_type: 'mp3',
+      },
+      {
+        name: 'Tanzania Habari & Jamii Radio',
+        frequency: '92.9 FM',
+        category: 'Habari & Jamii',
+        show_title: 'Mjadala wa Asubuhi, Uchumi, Kilimo na Michezo Leo',
+        image_url: '/src/assets/images/hero_smartothro_campus_1796459654340.jpg',
+        stream_url: 'https://ice1.somafm.com/lush-128-mp3',
+        stream_type: 'mp3',
+      },
+      {
+        name: 'Amani Gospel & Inspiration FM',
+        frequency: '94.3 FM',
+        category: 'Gospel & Dini',
+        show_title: 'Nyimbo za Injili, Mafundisho ya Amani & Salaam za Wasikilizaji',
+        image_url: '/src/assets/images/library_reading_hall_1796459656377.jpg',
+        stream_url: 'https://ice1.somafm.com/dronezone-128-mp3',
+        stream_type: 'mp3',
+      },
+    ];
+    const insRadio = db.prepare(
+      `INSERT INTO it_radios (name, frequency, category, show_title, image_url, stream_url, stream_type, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'published')`
+    );
+    for (const r of starterRadios) {
+      insRadio.run(r.name, r.frequency, r.category, r.show_title, r.image_url, r.stream_url, r.stream_type);
     }
   }
 

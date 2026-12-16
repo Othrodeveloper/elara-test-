@@ -26,6 +26,13 @@ export interface AuthUser {
   ai_coins: number;
   ai_voice_seconds: number;
   ai_unlimited_until: string;
+  ai_package_expires_at: string;
+  ai_package_label: string;
+  ai_lifetime: number;
+  nickname: string;
+  bio: string;
+  is_verified: number;
+  verification_status: string;
 }
 
 export interface AuthedRequest extends Request {
@@ -123,9 +130,16 @@ export function getUserFromToken(rawToken: string): AuthUser | null {
               u.role, u.status, u.avatar_url,
               u.language_pref, u.theme_pref, u.teacher_approved, u.assigned_permissions,
               COALESCE(u.is_premium, 0) as is_premium,
-              COALESCE(u.ai_coins, 15) as ai_coins,
-              COALESCE(u.ai_voice_seconds, 300) as ai_voice_seconds,
+              COALESCE(u.ai_coins, 30) as ai_coins,
+              COALESCE(u.ai_voice_seconds, 1800) as ai_voice_seconds,
               COALESCE(u.ai_unlimited_until, '') as ai_unlimited_until,
+              COALESCE(u.ai_package_expires_at, '') as ai_package_expires_at,
+              COALESCE(u.ai_package_label, '') as ai_package_label,
+              COALESCE(u.ai_lifetime, 0) as ai_lifetime,
+              COALESCE(u.nickname, '') as nickname,
+              COALESCE(u.bio, '') as bio,
+              COALESCE(u.is_verified, 0) as is_verified,
+              COALESCE(u.verification_status, 'approved') as verification_status,
               s.role_scope, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
@@ -170,9 +184,16 @@ export function getUserFromToken(rawToken: string): AuthUser | null {
     assigned_permissions: perms,
     role_scope: row.role_scope,
     is_premium: Number(row.is_premium || 0),
-    ai_coins: Number(row.ai_coins ?? 15),
-    ai_voice_seconds: Number(row.ai_voice_seconds ?? 300),
+    ai_coins: Number(row.ai_coins ?? 30),
+    ai_voice_seconds: Number(row.ai_voice_seconds ?? 1800),
     ai_unlimited_until: String(row.ai_unlimited_until || ''),
+    ai_package_expires_at: String(row.ai_package_expires_at || ''),
+    ai_package_label: String(row.ai_package_label || ''),
+    ai_lifetime: Number(row.ai_lifetime || 0),
+    nickname: row.nickname || '',
+    bio: row.bio || '',
+    is_verified: Number(row.is_verified || 0),
+    verification_status: row.verification_status || 'approved',
   };
 }
 
@@ -225,6 +246,32 @@ export function resolveUserAuth(req: Request): { token: string; viaCookie: boole
   return null;
 }
 
+const presenceTouchCache = new Map<number, number>();
+
+export function touchUserPresence(userId: number, force = false): void {
+  if (!userId || userId <= 0) return;
+  const now = Date.now();
+  const prev = presenceTouchCache.get(userId) || 0;
+  if (!force && now - prev < 15000) return;
+  presenceTouchCache.set(userId, now);
+  try {
+    db.prepare(`UPDATE users SET last_active_at = ? WHERE id = ?`).run(new Date(now).toISOString(), userId);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function markUserOffline(userId: number): void {
+  if (!userId || userId <= 0) return;
+  presenceTouchCache.delete(userId);
+  try {
+    const staleIso = new Date(Date.now() - 3600_000).toISOString();
+    db.prepare(`UPDATE users SET last_active_at = ? WHERE id = ?`).run(staleIso, userId);
+  } catch {
+    // non-fatal
+  }
+}
+
 export function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction): void {
   const authInfo = resolveUserAuth(req);
   if (authInfo && (!authInfo.viaCookie || passesCsrfCheck(req))) {
@@ -232,6 +279,9 @@ export function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunct
     if (user && (!authInfo.viaCookie || user.role_scope === 'user')) {
       req.user = user;
       req.authToken = authInfo.token;
+      if (!req.path.endsWith('/offline') && !req.path.endsWith('/logout')) {
+        touchUserPresence(user.id);
+      }
     }
   }
   next();
@@ -254,6 +304,9 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
   }
   req.user = user;
   req.authToken = authInfo.token;
+  if (!req.path.endsWith('/offline') && !req.path.endsWith('/logout')) {
+    touchUserPresence(user.id);
+  }
   next();
 }
 

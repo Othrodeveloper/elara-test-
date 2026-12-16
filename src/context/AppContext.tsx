@@ -53,6 +53,8 @@ export const WEBSITE_COLOR_PALETTE: WebsiteColorTheme[] = [
 export interface UserSession {
   id: number;
   full_name: string;
+  nickname?: string;
+  bio?: string;
   email: string;
   phone: string;
   education_level?: string;
@@ -64,13 +66,27 @@ export interface UserSession {
   role: string;
   status: string;
   avatar_url: string;
+  cover_url?: string;
   language_pref: string;
   theme_pref: string;
   teacher_approved: number;
+  is_verified?: number;
+  verification_status?: string;
+  followers_count?: number;
+  following_count?: number;
+  posts_count?: number;
+  exams_count?: number;
+  likes_received?: number;
+  account_likes_count?: number;
+  is_online?: boolean;
+  last_active_at?: string;
   is_premium?: number;
   ai_coins?: number;
   ai_voice_seconds?: number;
   ai_unlimited_until?: string;
+  ai_package_expires_at?: string;
+  ai_package_label?: string;
+  ai_lifetime?: number;
   assigned_permissions: string[];
 }
 
@@ -88,6 +104,8 @@ interface AppContextValue {
       techCategory?: string;
       elaraAction?: 'stage' | 'voice' | 'onboarding' | 'plan' | 'history' | 'settings';
       elaraTopic?: string;
+      communityTab?: 'students' | 'feed' | 'trending' | 'forum';
+      memberId?: number;
     }
   ) => void;
   navFocus: {
@@ -100,6 +118,8 @@ interface AppContextValue {
     techCategory?: string;
     elaraAction?: 'stage' | 'voice' | 'onboarding' | 'plan' | 'history' | 'settings';
     elaraTopic?: string;
+    communityTab?: 'students' | 'feed' | 'trending' | 'forum';
+    memberId?: number;
   };
   clearNavFocus: () => void;
   language: Language;
@@ -117,6 +137,7 @@ interface AppContextValue {
   token: string | null;
   sessionChecked: boolean;
   setUserAuth: (user: UserSession | null, token: string | null) => void;
+  refreshUserSession: () => Promise<void>;
   logoutUser: () => Promise<void>;
   adminUser: UserSession | null;
   adminToken: string | null;
@@ -149,6 +170,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (path.startsWith('/library')) return 'library';
     if (path.startsWith('/tech')) return 'tech';
     if (path.startsWith('/ai')) return 'ai';
+    if (path.startsWith('/settings')) return 'settings';
+    if (path.startsWith('/community')) return 'community';
+    if (path.startsWith('/profile')) return 'profile';
+    if (path.startsWith('/login')) return 'login';
+    if (path.startsWith('/register')) return 'register';
     return 'home';
   });
 
@@ -180,7 +206,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [token, setToken] = useState<string | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [adminUser, setAdminUser] = useState<UserSession | null>(null);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('othronekam_admin_token');
+    } catch {
+      return null;
+    }
+  });
 
   const [siteSettings, setSiteSettings] = useState<Record<string, string>>({});
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
@@ -226,10 +258,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (res.authenticated && res.user) {
           setUser(res.user);
           setToken('cookie');
+          const p = window.location.pathname.toLowerCase();
+          if (p.startsWith('/login') || p.startsWith('/register')) {
+            setRoute('home');
+            window.history.replaceState({}, '', '/');
+          }
         }
       })
       .catch(() => {})
       .finally(() => setSessionChecked(true));
+
+    try {
+      const savedAdminToken = sessionStorage.getItem('othronekam_admin_token');
+      if (savedAdminToken) {
+        apiRequest<{ user: UserSession }>('/api/admin/auth/me', { token: savedAdminToken })
+          .then((res) => {
+            if (res.user) {
+              setAdminUser(res.user);
+              setAdminToken(savedAdminToken);
+            }
+          })
+          .catch(() => {
+            try {
+              sessionStorage.removeItem('othronekam_admin_token');
+            } catch {
+              // ignore
+            }
+            setAdminUser(null);
+            setAdminToken(null);
+          });
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, [refreshSettings]);
 
   const navigate = useCallback(
@@ -245,9 +306,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         techCategory?: string;
         elaraAction?: 'stage' | 'voice' | 'onboarding' | 'plan' | 'history' | 'settings';
         elaraTopic?: string;
+        communityTab?: 'students' | 'feed' | 'trending' | 'forum';
+        memberId?: number;
       }
     ) => {
-      setRoute(r);
+      const nextRoute: PageRoute = user && (r === 'login' || r === 'register') ? 'home' : r;
+      setRoute(nextRoute);
       setNavFocus(detail || {});
       const pathMap: Record<PageRoute, string> = {
         home: '/',
@@ -270,14 +334,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         privacy: '/privacy',
         terms: '/terms',
       };
-      window.history.pushState({}, '', pathMap[r] || '/');
+      window.history.pushState({}, '', pathMap[nextRoute] || '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
-      apiRequest('/api/visit', { method: 'POST', body: { path: pathMap[r] || '/' } }).catch(() => {});
+      apiRequest('/api/visit', { method: 'POST', body: { path: pathMap[nextRoute] || '/' } }).catch(() => {});
     },
-    []
+    [user]
   );
 
   const clearNavFocus = useCallback(() => setNavFocus({}), []);
+
+  // Real-time online/offline presence heartbeat for signed-in users
+  useEffect(() => {
+    if (!user || !token) return;
+    const sendBeat = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      apiRequest('/api/auth/heartbeat', { method: 'POST', token }).catch(() => {});
+    };
+    const sendOffline = () => {
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon('/api/auth/offline');
+        }
+      } catch {
+        // ignore
+      }
+    };
+    sendBeat();
+    const timer = setInterval(sendBeat, 25000);
+    window.addEventListener('online', sendBeat);
+    window.addEventListener('offline', sendOffline);
+    window.addEventListener('pagehide', sendOffline);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', sendBeat);
+      window.removeEventListener('offline', sendOffline);
+      window.removeEventListener('pagehide', sendOffline);
+    };
+  }, [user?.id, token]);
 
   const openLanguagePicker = useCallback(() => {
     setHasChosenLanguage(false);
@@ -328,6 +421,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const refreshUserSession = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ authenticated: boolean; user: UserSession | null }>('/api/auth/session');
+      if (res.authenticated && res.user) {
+        setUser(res.user);
+        setToken((prev) => prev || 'cookie');
+      }
+    } catch {
+      // Ignore refresh failure
+    }
+  }, []);
+
   const logoutUser = useCallback(async () => {
     await apiRequest('/api/auth/logout', { method: 'POST', token }).catch(() => {});
     setUser(null);
@@ -338,15 +443,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setAdminAuth = useCallback((u: UserSession | null, tok: string | null) => {
     setAdminUser(u);
     setAdminToken(tok);
+    try {
+      if (u && tok) {
+        sessionStorage.setItem('othronekam_admin_token', tok);
+      } else {
+        sessionStorage.removeItem('othronekam_admin_token');
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const logoutAdmin = useCallback(async () => {
     if (adminToken) {
       await apiRequest('/api/auth/logout', { method: 'POST', token: adminToken }).catch(() => {});
     }
+    try {
+      sessionStorage.removeItem('othronekam_admin_token');
+    } catch {
+      // ignore
+    }
     setAdminUser(null);
     setAdminToken(null);
-  }, [adminToken]);
+    navigate('home');
+  }, [adminToken, navigate]);
 
   const t = useCallback(
     (key: TranslationKey): string => {
@@ -381,6 +501,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         token,
         sessionChecked,
         setUserAuth,
+        refreshUserSession,
         logoutUser,
         adminUser,
         adminToken,

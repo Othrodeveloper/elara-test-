@@ -29,10 +29,20 @@ import {
   X,
   Coins,
   Crown,
+  Phone,
+  ArrowLeft,
+  Volume2,
+  Square,
+  Ear,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { apiRequest } from '../lib/api.ts';
-import { ElaraLiveClient, LiveConnectionState } from '../lib/elaraAudio.ts';
+import {
+  ElaraLiveClient,
+  LiveConnectionState,
+  playBase64AudioClip,
+  stopPlayingAudioClip,
+} from '../lib/elaraAudio.ts';
 
 interface TranscriptTurn {
   role: 'student' | 'elara';
@@ -94,16 +104,21 @@ interface ElaraDashboardData {
 }
 
 interface CoinStatus {
+  mode?: 'lifetime' | 'package' | 'trial' | 'expired';
   ai_coins: number;
   ai_voice_seconds: number;
   ai_unlimited_until: string;
+  ai_package_expires_at?: string;
+  ai_package_label?: string;
+  ai_lifetime?: boolean;
   is_unlimited: boolean;
   has_voice_access: boolean;
+  remaining_seconds?: number;
 }
 
 interface CoinPackage {
   id: string;
-  tier: 'minutes' | 'hours' | 'day' | 'month' | 'unlimited';
+  tier: 'hours' | 'day' | 'days' | 'weeks' | 'month' | 'months' | 'unlimited';
   name_en: string;
   name_sw: string;
   duration_en: string;
@@ -111,6 +126,7 @@ interface CoinPackage {
   coins: number;
   seconds: number;
   unlimited_days: number;
+  is_lifetime?: boolean;
   price_tzs: number;
 }
 
@@ -155,19 +171,35 @@ export const AiTutorPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'classroom' | 'plan' | 'history' | 'preferences'>('classroom');
   const [forceOnboarding, setForceOnboarding] = useState(false);
 
-  // Coin & Voice Package State
+  // Coin, 30-Min Trial & Live Countdown State
   const [coinStatus, setCoinStatus] = useState<CoinStatus>({
-    ai_coins: user?.ai_coins ?? 15,
-    ai_voice_seconds: user?.ai_voice_seconds ?? 300,
+    mode: user?.ai_lifetime ? 'lifetime' : 'trial',
+    ai_coins: user?.ai_coins ?? 30,
+    ai_voice_seconds: user?.ai_voice_seconds ?? 1800,
     ai_unlimited_until: user?.ai_unlimited_until ?? '',
-    is_unlimited: Boolean(user?.ai_unlimited_until && Date.parse(user.ai_unlimited_until) > Date.now()),
+    ai_package_expires_at: user?.ai_package_expires_at ?? '',
+    ai_package_label: user?.ai_package_label ?? '',
+    ai_lifetime: Boolean(user?.ai_lifetime),
+    is_unlimited: Boolean(
+      user?.ai_lifetime || (user?.ai_unlimited_until && Date.parse(user.ai_unlimited_until) > Date.now())
+    ),
     has_voice_access: true,
+    remaining_seconds: user?.ai_voice_seconds ?? 1800,
+  });
+  const [liveRemainingSecs, setLiveRemainingSecs] = useState<number>(() => {
+    if (user?.ai_lifetime) return 999999999;
+    if (user?.ai_package_expires_at && Date.parse(user.ai_package_expires_at) > Date.now()) {
+      return Math.max(0, Math.floor((Date.parse(user.ai_package_expires_at) - Date.now()) / 1000));
+    }
+    return Math.max(0, Number(user?.ai_voice_seconds ?? 1800));
   });
   const [buyCoinModalOpen, setBuyCoinModalOpen] = useState(false);
+  const [selectedPackForPay, setSelectedPackForPay] = useState<CoinPackage | null>(null);
   const [buyingPackId, setBuyingPackId] = useState<string | null>(null);
-  const [coinProvider, setCoinProvider] = useState('M-Pesa');
   const [coinPhone, setCoinPhone] = useState(user?.phone || '');
   const [coinNotice, setCoinNotice] = useState('');
+  const [coinPayError, setCoinPayError] = useState('');
+  const unsyncedTrialSecsRef = useRef(0);
 
   // Full-size portrait vs Observe Conversation drawer toggle (starts closed so portrait is front & center)
   const [observeOpen, setObserveOpen] = useState(false);
@@ -194,8 +226,12 @@ export const AiTutorPage: React.FC = () => {
   const [voiceSessionStart, setVoiceSessionStart] = useState<number>(0);
   const [savingSession, setSavingSession] = useState(false);
 
-  // Text Chat Fallback state
+  // Text Chat & Listening Style state
   const [chatMode, setChatMode] = useState<'ask' | 'explain' | 'math' | 'code' | 'quiz' | 'summarize'>('ask');
+  const [listeningStyle, setListeningStyle] = useState<'interactive' | 'listener'>('interactive');
+  const [elaraMood, setElaraMood] = useState<'warm' | 'laugh' | 'sigh' | 'sad' | 'listen'>('warm');
+  const [speakingTurnKey, setSpeakingTurnKey] = useState<string | null>(null);
+  const [loadingSpeakKey, setLoadingSpeakKey] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [chatMessages, setChatMessages] = useState<TranscriptTurn[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
@@ -230,11 +266,24 @@ export const AiTutorPage: React.FC = () => {
     }
   }, [observeOpen, voiceTranscript, chatMessages, onboardingDialog]);
 
+  const computeRemainingFromStatus = useCallback((st: CoinStatus): number => {
+    if (st.ai_lifetime) return 999999999;
+    if (st.mode === 'package' && st.ai_package_expires_at) {
+      return Math.max(0, Math.floor((Date.parse(st.ai_package_expires_at) - Date.now()) / 1000));
+    }
+    if (st.mode === 'expired' || !st.has_voice_access) return 0;
+    return Math.max(0, Number(st.remaining_seconds ?? st.ai_voice_seconds ?? 0));
+  }, []);
+
   const syncFormFromDashboard = useCallback(
     (data: ElaraDashboardData) => {
       const p = data.profile;
       if (data.coinStatus) {
         setCoinStatus(data.coinStatus);
+        setLiveRemainingSecs(computeRemainingFromStatus(data.coinStatus));
+        if (!data.coinStatus.has_voice_access) {
+          setBuyCoinModalOpen(true);
+        }
       }
       setOnboardingStep(Math.min(p.onboarding_step || 0, Math.max(0, data.onboardingQuestions.length - 1)));
       setOnboardingAnswers(data.answers || {});
@@ -263,7 +312,7 @@ export const AiTutorPage: React.FC = () => {
         return [{ role: 'elara', text: welcomeLine, source: 'text' }];
       });
     },
-    [language, user?.education_level, user?.full_name]
+    [language, user?.education_level, user?.full_name, computeRemainingFromStatus]
   );
 
   const loadDashboard = useCallback(async () => {
@@ -284,8 +333,20 @@ export const AiTutorPage: React.FC = () => {
     loadDashboard();
     return () => {
       liveClientRef.current?.stop();
+      stopPlayingAudioClip();
     };
   }, [loadDashboard]);
+
+  const detectLocalMood = useCallback((txt: string): 'warm' | 'laugh' | 'sigh' | 'sad' | 'listen' => {
+    const low = String(txt || '').toLowerCase();
+    if (/(haha|hehe|lol|cheka|laugh|furaha|hongera)/i.test(low)) return 'laugh';
+    if (/(pole sana|inasikitisha|huzuni|nimesikitika|sorry to hear|sad|painful)/i.test(low)) return 'sad';
+    if (/(aisee|heee|mmh\.\.\.|ugh|eish|duuh)/i.test(low)) return 'sigh';
+    if (/^\s*(mmmh|mmh|mhm|eeh|eh|ndio|ndiyo|endelea|yeah|uh-huh|go on|sawa kabisa|nakusikiliza)\b/i.test(low)) {
+      return 'listen';
+    }
+    return 'warm';
+  }, []);
 
   const appendTranscriptChunk = useCallback(
     (setter: React.Dispatch<React.SetStateAction<TranscriptTurn[]>>, role: 'student' | 'elara', text: string) => {
@@ -373,6 +434,7 @@ export const AiTutorPage: React.FC = () => {
           },
           onOutputTranscript: (txt) => {
             appendTranscriptChunk(setVoiceTranscript, 'elara', txt);
+            setElaraMood(detectLocalMood(txt));
             if (mode === 'onboarding') {
               appendTranscriptChunk(setOnboardingDialog, 'elara', txt);
             }
@@ -389,14 +451,18 @@ export const AiTutorPage: React.FC = () => {
           onAiLevel: (lvl) => setAiLevel(lvl),
           onCoinsUpdate: (info) => {
             setCoinStatus(info);
+            setLiveRemainingSecs(computeRemainingFromStatus(info));
           },
           onOutOfCoins: (msg) => {
             setVoiceState('idle');
             setAiSpeaking(false);
             setMicLevel(0);
             setAiLevel(0);
+            setLiveRemainingSecs(0);
             setVoiceError(msg);
             setCoinNotice('');
+            setCoinPayError('');
+            setSelectedPackForPay(null);
             setBuyCoinModalOpen(true);
           },
         });
@@ -407,6 +473,7 @@ export const AiTutorPage: React.FC = () => {
         mode,
         topic,
         voice: selectedVoice,
+        listeningStyle,
       });
     },
     [
@@ -417,65 +484,182 @@ export const AiTutorPage: React.FC = () => {
       dashboard?.profile.active_lesson_title,
       activeTopic,
       selectedVoice,
+      listeningStyle,
+      detectLocalMood,
       appendTranscriptChunk,
+      computeRemainingFromStatus,
     ]
   );
 
-  const handleBuyCoinPack = async (packageId: string) => {
-    if (!token || buyingPackId) return;
-    setBuyingPackId(packageId);
+  // Live 1-second countdown for 30-min Free Trial and timed Coin Packages
+  useEffect(() => {
+    if (!token || !coinStatus.has_voice_access || coinStatus.ai_lifetime) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      if (coinStatus.mode === 'package' && coinStatus.ai_package_expires_at) {
+        const nextSecs = Math.max(0, Math.floor((Date.parse(coinStatus.ai_package_expires_at) - Date.now()) / 1000));
+        setLiveRemainingSecs(nextSecs);
+        if (nextSecs <= 0) {
+          liveClientRef.current?.stop();
+          setVoiceState('idle');
+          setCoinStatus((prev) => ({
+            ...prev,
+            mode: 'expired',
+            has_voice_access: false,
+            is_unlimited: false,
+            remaining_seconds: 0,
+          }));
+          setSelectedPackForPay(null);
+          setCoinPayError('');
+          setBuyCoinModalOpen(true);
+        }
+        return;
+      }
+
+      if (coinStatus.mode === 'trial' && activeTab === 'classroom') {
+        if (voiceState === 'connected') {
+          // Live voice WS already deducts on server; keep UI smooth between 5s updates
+          setLiveRemainingSecs((prev) => Math.max(0, prev - 1));
+          return;
+        }
+        setLiveRemainingSecs((prev) => {
+          const next = Math.max(0, prev - 1);
+          unsyncedTrialSecsRef.current += 1;
+          if (unsyncedTrialSecsRef.current >= 10 || next === 0) {
+            const delta = Math.max(1, unsyncedTrialSecsRef.current);
+            unsyncedTrialSecsRef.current = 0;
+            apiRequest<{ status: CoinStatus }>('/api/elara/trial/tick', {
+              method: 'POST',
+              token,
+              body: { seconds: delta },
+            })
+              .then((res) => {
+                if (res?.status) {
+                  setCoinStatus(res.status);
+                  setLiveRemainingSecs(computeRemainingFromStatus(res.status));
+                  if (!res.status.has_voice_access) {
+                    setSelectedPackForPay(null);
+                    setCoinPayError('');
+                    setBuyCoinModalOpen(true);
+                  }
+                }
+              })
+              .catch(() => {});
+          }
+          if (next === 0) {
+            setCoinStatus((curr) => ({
+              ...curr,
+              mode: 'expired',
+              ai_voice_seconds: 0,
+              has_voice_access: false,
+              remaining_seconds: 0,
+            }));
+            setSelectedPackForPay(null);
+            setCoinPayError('');
+            setBuyCoinModalOpen(true);
+          }
+          return next;
+        });
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    token,
+    coinStatus.has_voice_access,
+    coinStatus.ai_lifetime,
+    coinStatus.mode,
+    coinStatus.ai_package_expires_at,
+    activeTab,
+    voiceState,
+    computeRemainingFromStatus,
+  ]);
+
+  const handleConfirmBuyCoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !selectedPackForPay || buyingPackId) return;
+    setCoinPayError('');
     setCoinNotice('');
+    const digits = coinPhone.replace(/\D/g, '');
+    if (digits.length < 9) {
+      setCoinPayError(
+        language === 'sw'
+          ? 'Tafadhali weka namba sahihi ya simu ya malipo.'
+          : 'Please enter a valid mobile phone number to confirm payment.'
+      );
+      return;
+    }
+
+    setBuyingPackId(selectedPackForPay.id);
     try {
       const res = await apiRequest<{
         success: boolean;
         package: CoinPackage;
         status: CoinStatus;
+        user?: any;
       }>('/api/elara/coins/buy', {
         method: 'POST',
         token,
         body: {
-          package_id: packageId,
-          provider: coinProvider,
-          phone: coinPhone,
+          package_id: selectedPackForPay.id,
+          provider: 'Mobile Money',
+          phone: coinPhone.trim(),
         },
       });
       if (res.status) {
         setCoinStatus(res.status);
+        setLiveRemainingSecs(computeRemainingFromStatus(res.status));
         if (user) {
           setUserAuth(
             {
               ...user,
+              ...(res.user || {}),
               ai_coins: res.status.ai_coins,
               ai_voice_seconds: res.status.ai_voice_seconds,
               ai_unlimited_until: res.status.ai_unlimited_until,
+              ai_package_expires_at: res.status.ai_package_expires_at,
+              ai_package_label: res.status.ai_package_label,
+              ai_lifetime: res.status.ai_lifetime ? 1 : 0,
             },
             token
           );
         }
       }
       setVoiceError('');
+      setChatError('');
+      setSelectedPackForPay(null);
       setCoinNotice(
-        language === 'sw'
-          ? `Hongera! Umepata ${res.package.name_sw} (${res.package.duration_sw}). Bofya START ELARA VOICE kuongea tena!`
-          : `Activated ${res.package.name_en} (${res.package.duration_en})! Tap START ELARA VOICE to continue.`
+        res.package.is_lifetime
+          ? language === 'sw'
+            ? 'Malipo yamethibitishwa! Umepata Unlimited Lifetime (Maisha Yote - Hakuna Malipo Tena).'
+            : 'Payment confirmed! You now have Unlimited Lifetime access with no future payments.'
+          : language === 'sw'
+          ? `Malipo yamethibitishwa! Umepata ${res.package.name_sw} (${res.package.duration_sw}). Muda wako umeanza kuhesabu sasa!`
+          : `Payment confirmed! ${res.package.name_en} (${res.package.duration_en}) is now active and counting down.`
       );
     } catch (err: any) {
-      setCoinNotice(err?.message || 'Payment failed.');
+      setCoinPayError(err?.message || 'Payment failed.');
     } finally {
       setBuyingPackId(null);
     }
   };
 
-  const formatCoinTime = (st: CoinStatus) => {
-    if (st.is_unlimited) return language === 'sw' ? 'Unlimited Pass' : 'Unlimited Pass';
-    const secs = Math.max(0, Number(st.ai_voice_seconds || 0));
-    if (secs >= 3600) {
-      const hrs = Math.floor(secs / 3600);
-      const mins = Math.floor((secs % 3600) / 60);
-      return `${hrs}h ${mins}m`;
+  const formatCountdownDisplay = (secs: number, st: CoinStatus) => {
+    if (st.ai_lifetime) return language === 'sw' ? '∞ Maisha Yote' : '∞ Lifetime';
+    if (st.mode === 'expired' || !st.has_voice_access || secs <= 0) return '00:00';
+    const clean = Math.max(0, Math.floor(secs));
+    const days = Math.floor(clean / 86400);
+    const hrs = Math.floor((clean % 86400) / 3600);
+    const mins = Math.floor((clean % 3600) / 60);
+    const rem = clean % 60;
+    if (days > 0) {
+      return `${days}d ${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
     }
-    const mins = Math.floor(secs / 60);
-    const rem = secs % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
     return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
@@ -533,6 +717,48 @@ export const AiTutorPage: React.FC = () => {
     const next = !isMuted;
     setIsMuted(next);
     liveClientRef.current?.setMuted(next);
+  };
+
+  const toggleListeningStyle = () => {
+    const next: 'interactive' | 'listener' = listeningStyle === 'interactive' ? 'listener' : 'interactive';
+    setListeningStyle(next);
+    if (next === 'listener') setElaraMood('listen');
+    liveClientRef.current?.setListeningStyle(next);
+  };
+
+  const handlePlayTurnSpeech = async (turnKey: string, text: string) => {
+    if (!token || !text.trim()) return;
+    if (speakingTurnKey === turnKey) {
+      stopPlayingAudioClip();
+      setSpeakingTurnKey(null);
+      return;
+    }
+    setLoadingSpeakKey(turnKey);
+    try {
+      const res = await apiRequest<{
+        audioBase64: string;
+        mimeType: string;
+        mood?: 'warm' | 'laugh' | 'sigh' | 'sad' | 'listen';
+      }>('/api/elara/speak', {
+        method: 'POST',
+        token,
+        body: { text, voiceName: selectedVoice, language },
+      });
+      if (res.mood) setElaraMood(res.mood);
+      setSpeakingTurnKey(turnKey);
+      playBase64AudioClip(res.audioBase64, res.mimeType || 'audio/wav', () => {
+        setSpeakingTurnKey((curr) => (curr === turnKey ? null : curr));
+      });
+    } catch (err: any) {
+      if (err?.status === 402 || err?.data?.code === 'OUT_OF_COINS') {
+        setBuyCoinModalOpen(true);
+      } else {
+        setChatError(err?.message || 'Unable to play Elara voice.');
+      }
+      setSpeakingTurnKey(null);
+    } finally {
+      setLoadingSpeakKey(null);
+    }
   };
 
   // Text Onboarding Turn (1 question at a time)
@@ -632,6 +858,19 @@ export const AiTutorPage: React.FC = () => {
   const handleSendTextChat = async (customPrompt?: string) => {
     const text = (customPrompt ?? chatInput).trim();
     if (!text || chatLoading || !token) return;
+
+    if (!coinStatus.has_voice_access) {
+      setChatError(
+        language === 'sw'
+          ? 'Muda wako wa Try Dk 30 umeisha! Chagua kifurushi cha Coin na uweke namba yako ya malipo.'
+          : 'Your 30-minute trial has ended! Select a Coin package to continue.'
+      );
+      setSelectedPackForPay(null);
+      setCoinPayError('');
+      setBuyCoinModalOpen(true);
+      return;
+    }
+
     setChatError('');
     if (!customPrompt) setChatInput('');
 
@@ -640,7 +879,11 @@ export const AiTutorPage: React.FC = () => {
     setChatLoading(true);
 
     try {
-      const res = await apiRequest<{ text: string; model: string }>('/api/elara/chat', {
+      const res = await apiRequest<{
+        text: string;
+        model: string;
+        mood?: 'warm' | 'laugh' | 'sigh' | 'sad' | 'listen';
+      }>('/api/elara/chat', {
         method: 'POST',
         token,
         body: {
@@ -648,14 +891,26 @@ export const AiTutorPage: React.FC = () => {
           mode: chatMode,
           language,
           topic: activeTopic,
+          listeningStyle,
           history: chatMessages.slice(-8).map((m) => ({
             role: m.role === 'student' ? 'user' : 'model',
             text: m.text,
           })),
         },
       });
+      if (res.mood) setElaraMood(res.mood);
+      else setElaraMood(detectLocalMood(res.text));
       setChatMessages((prev) => [...prev, { role: 'elara', text: res.text, source: 'text' }]);
     } catch (err: any) {
+      if (err?.status === 402 || err?.data?.code === 'OUT_OF_COINS') {
+        if (err?.data?.coinStatus) {
+          setCoinStatus(err.data.coinStatus);
+          setLiveRemainingSecs(0);
+        }
+        setSelectedPackForPay(null);
+        setCoinPayError('');
+        setBuyCoinModalOpen(true);
+      }
       setChatError(err?.message || 'Unable to reach ELARA LEARN AI.');
     } finally {
       setChatLoading(false);
@@ -812,29 +1067,51 @@ export const AiTutorPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Coin Balance & Buy Coin Package Trigger */}
+          {/* Trial Dk 30 / Coin Package Live Countdown & Buy Coin Trigger */}
           <div className="inline-flex items-center gap-2 pl-3 pr-1.5 py-1 rounded-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 text-xs">
-            <Coins className="w-4 h-4 text-amber-500 shrink-0" />
+            {coinStatus.ai_lifetime ? (
+              <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+            ) : (
+              <Coins className="w-4 h-4 text-amber-500 shrink-0" />
+            )}
             <span className="font-mono font-bold text-[#0A0A0A] dark:text-white tabular-nums">
-              {coinStatus.is_unlimited
-                ? '∞'
+              {coinStatus.ai_lifetime
+                ? '∞ Unlimited'
+                : coinStatus.mode === 'trial'
+                ? 'Try Dk 30'
+                : coinStatus.mode === 'expired' || !coinStatus.has_voice_access
+                ? language === 'sw'
+                  ? 'Muda Umeisha'
+                  : 'Trial Ended'
                 : `${coinStatus.ai_coins} Coins`}
             </span>
             <span className="text-slate-400">·</span>
-            <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-              {formatCoinTime(coinStatus)}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setCoinNotice('');
-                setBuyCoinModalOpen(true);
-              }}
-              style={{ backgroundColor: accentColor }}
-              className="ml-1 px-2.5 py-1.5 rounded-lg text-white text-[11px] font-extrabold whitespace-nowrap hover:opacity-95 cursor-pointer"
+            <span
+              className={`font-mono font-bold tabular-nums ${
+                !coinStatus.has_voice_access
+                  ? 'text-red-500'
+                  : coinStatus.ai_lifetime
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
             >
-              Buy Coin
-            </button>
+              {formatCountdownDisplay(liveRemainingSecs, coinStatus)}
+            </span>
+            {!coinStatus.ai_lifetime && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCoinNotice('');
+                  setCoinPayError('');
+                  setSelectedPackForPay(null);
+                  setBuyCoinModalOpen(true);
+                }}
+                style={{ backgroundColor: accentColor }}
+                className="ml-1 px-2.5 py-1.5 rounded-lg text-white text-[11px] font-extrabold whitespace-nowrap hover:opacity-95 cursor-pointer"
+              >
+                Buy Coin
+              </button>
+            )}
           </div>
 
           {showOnboarding && profile?.onboarding_completed === 1 && (
@@ -935,7 +1212,7 @@ export const AiTutorPage: React.FC = () => {
                 </div>
 
                 <select
-                  value={selectedVoice}
+                  value={selectedVoice ?? 'Zephyr'}
                   onChange={(e) => setSelectedVoice(e.target.value)}
                   disabled={voiceState === 'connected'}
                   aria-label="Elara voice preset"
@@ -947,6 +1224,71 @@ export const AiTutorPage: React.FC = () => {
                     </option>
                   ))}
                 </select>
+
+                {/* Live Stage Countdown Chip */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!coinStatus.ai_lifetime) {
+                      setCoinNotice('');
+                      setCoinPayError('');
+                      setSelectedPackForPay(null);
+                      setBuyCoinModalOpen(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/65 backdrop-blur-md border border-white/15 text-[11px] font-mono font-bold text-amber-300 tabular-nums cursor-pointer"
+                >
+                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    {coinStatus.ai_lifetime
+                      ? '∞ Lifetime'
+                      : coinStatus.mode === 'trial'
+                      ? `TRY · ${formatCountdownDisplay(liveRemainingSecs, coinStatus)}`
+                      : coinStatus.has_voice_access
+                      ? `${coinStatus.ai_coins}C · ${formatCountdownDisplay(liveRemainingSecs, coinStatus)}`
+                      : 'BUY COIN'}
+                  </span>
+                </button>
+
+                {/* Active Listener Mode Toggle + Expressive Mood Indicator */}
+                <button
+                  type="button"
+                  onClick={toggleListeningStyle}
+                  title={
+                    language === 'sw'
+                      ? 'Washa Msikilizaji Makini (Mmmh, Eeh, Ndio, Endelea)'
+                      : 'Toggle Active Listener Mode (Mhm, Yeah, Go on)'
+                  }
+                  style={listeningStyle === 'listener' ? { backgroundColor: accentColor, borderColor: accentColor } : undefined}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold backdrop-blur-md cursor-pointer ${
+                    listeningStyle === 'listener'
+                      ? 'text-white'
+                      : 'bg-black/60 border-white/15 text-slate-200 hover:bg-black/80'
+                  }`}
+                >
+                  <Ear className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {listeningStyle === 'listener'
+                      ? language === 'sw'
+                        ? 'Nisikilize (Mmmh · Eeh)'
+                        : 'Listener (Mhm · Go on)'
+                      : language === 'sw'
+                      ? elaraMood === 'laugh'
+                        ? 'Furaha'
+                        : elaraMood === 'sad'
+                        ? 'Hisia · Pole'
+                        : elaraMood === 'sigh'
+                        ? 'Kuguna · Mmh'
+                        : 'Msikilizaji'
+                      : elaraMood === 'laugh'
+                      ? 'Laughing'
+                      : elaraMood === 'sad'
+                      ? 'Empathetic'
+                      : elaraMood === 'sigh'
+                      ? 'Thoughtful'
+                      : 'Active Listener'}
+                  </span>
+                </button>
               </div>
 
               {/* TOP BUTTON: OBSERVE CONVERSATION (Shows all words when clicked) */}
@@ -1168,7 +1510,7 @@ export const AiTutorPage: React.FC = () => {
 
                 {/* Mode Chips (when in regular teaching mode) */}
                 {!showOnboarding && (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
                         { key: 'ask', label: language === 'sw' ? 'Uliza' : 'Ask', icon: HelpCircle },
@@ -1196,6 +1538,26 @@ export const AiTutorPage: React.FC = () => {
                         </button>
                       );
                     })}
+                    <button
+                      type="button"
+                      onClick={toggleListeningStyle}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        listeningStyle === 'listener'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'border-slate-200 dark:border-neutral-700 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <Ear className="w-3 h-3" />
+                      <span>
+                        {listeningStyle === 'listener'
+                          ? language === 'sw'
+                            ? 'Msikilizaji: Mmmh/Eeh/Endelea ✓'
+                            : 'Listener Mode: Mhm/Go on ✓'
+                          : language === 'sw'
+                          ? 'Hali ya Kusikiliza'
+                          : 'Listener Mode'}
+                      </span>
+                    </button>
                   </div>
                 )}
 
@@ -1242,16 +1604,19 @@ export const AiTutorPage: React.FC = () => {
                           ? `Nifundishe ${activeTopic || profile?.target_subject || 'somo langu'} hatua kwa hatua na mifano.`
                           : `Teach me ${activeTopic || profile?.target_subject || 'my next topic'} step by step with examples.`,
                         language === 'sw'
-                          ? 'Nipe zoezi dogo la kupima uelewa wangu kisha usahihishe.'
-                          : 'Give me a short exercise to check my understanding and grade my answer.',
+                          ? 'Ninaelezea kitu, nisikilize tu kwa kusema mmmh, eeh, ndio, endelea.'
+                          : 'I want to explain an idea — listen with natural cues like Mhm, Yeah, Go on.',
                         language === 'sw'
-                          ? 'Endelea pale tulipoishia kwenye somo lililopita.'
-                          : 'Continue from where we stopped in my previous lesson.',
+                          ? 'Wewe ni nani na umefuata akili za nani?'
+                          : 'Who are you and whose intelligence do you follow?',
                       ].map((prompt, idx) => (
                         <button
                           key={`prompt-${idx}`}
                           type="button"
-                          onClick={() => handleSendTextChat(prompt)}
+                          onClick={() => {
+                            if (idx === 1 && listeningStyle !== 'listener') setListeningStyle('listener');
+                            handleSendTextChat(prompt);
+                          }}
                           className="text-left px-3.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-[#0F0F0F] hover:border-[var(--brand-accent)] text-xs text-[#0A0A0A] dark:text-slate-200 cursor-pointer"
                         >
                           {prompt}
@@ -1260,23 +1625,51 @@ export const AiTutorPage: React.FC = () => {
                     </div>
                   </div>
                 ) : (
-                  combinedObservedWords.map((turn, idx) => (
-                    <div key={`turn-${idx}`} className={`flex ${turn.role === 'student' ? 'justify-end' : 'justify-start'}`}>
-                      <div
-                        className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
-                          turn.role === 'student'
-                            ? 'bg-[#0A0A0A] text-white'
-                            : 'bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-800 text-[#0A0A0A] dark:text-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-3 mb-1 text-[10px] font-bold uppercase tracking-wider opacity-65">
-                          <span>{turn.role === 'student' ? studentDisplayName : 'Elara Learn AI'}</span>
-                          <span>{turn.source === 'voice' ? 'VOICE' : 'TEXT'}</span>
+                  combinedObservedWords.map((turn, idx) => {
+                    const turnKey = `turn-${idx}`;
+                    const isPlaying = speakingTurnKey === turnKey;
+                    const isLoadingAudio = loadingSpeakKey === turnKey;
+                    return (
+                      <div key={turnKey} className={`flex ${turn.role === 'student' ? 'justify-end' : 'justify-start'}`}>
+                        <div
+                          className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                            turn.role === 'student'
+                              ? 'bg-[#0A0A0A] text-white'
+                              : 'bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-800 text-[#0A0A0A] dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3 mb-1 text-[10px] font-bold uppercase tracking-wider opacity-70">
+                            <span>{turn.role === 'student' ? studentDisplayName : 'Elara Learn AI'}</span>
+                            <div className="flex items-center gap-2">
+                              {turn.role === 'elara' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlayTurnSpeech(turnKey, turn.text)}
+                                  disabled={isLoadingAudio}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-neutral-800 text-[#0A0A0A] dark:text-white hover:opacity-80 normal-case cursor-pointer"
+                                >
+                                  {isPlaying ? <Square className="w-2.5 h-2.5" /> : <Volume2 className="w-3 h-3" />}
+                                  <span>
+                                    {isLoadingAudio
+                                      ? '...'
+                                      : isPlaying
+                                      ? language === 'sw'
+                                        ? 'Simamisha'
+                                        : 'Stop'
+                                      : language === 'sw'
+                                      ? 'Sikiliza'
+                                      : 'Listen'}
+                                  </span>
+                                </button>
+                              )}
+                              <span>{turn.source === 'voice' ? 'VOICE' : 'TEXT'}</span>
+                            </div>
+                          </div>
+                          {turn.text}
                         </div>
-                        {turn.text}
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
 
                 {(onboardingSending || chatLoading) && (
@@ -1348,8 +1741,9 @@ export const AiTutorPage: React.FC = () => {
                 className="p-4 border-t border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-[#0F0F0F] flex gap-2.5"
               >
                 <input
+                  key={showOnboarding ? 'onboarding-input' : 'chat-input'}
                   type="text"
-                  value={showOnboarding ? onboardingInput : chatInput}
+                  value={(showOnboarding ? onboardingInput : chatInput) ?? ''}
                   onChange={(e) =>
                     showOnboarding ? setOnboardingInput(e.target.value) : setChatInput(e.target.value)
                   }
@@ -1687,7 +2081,7 @@ export const AiTutorPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={prefForm.preferred_name}
+                value={prefForm.preferred_name ?? ''}
                 onChange={(e) => setPrefForm((p) => ({ ...p, preferred_name: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
@@ -1699,7 +2093,7 @@ export const AiTutorPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={prefForm.target_subject}
+                value={prefForm.target_subject ?? ''}
                 onChange={(e) => setPrefForm((p) => ({ ...p, target_subject: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
@@ -1710,7 +2104,7 @@ export const AiTutorPage: React.FC = () => {
                 {language === 'sw' ? 'Kiwango cha Elimu' : 'Education / Learner Level'}
               </label>
               <select
-                value={prefForm.education_level}
+                value={prefForm.education_level ?? 'Secondary'}
                 onChange={(e) => setPrefForm((p) => ({ ...p, education_level: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -1727,7 +2121,7 @@ export const AiTutorPage: React.FC = () => {
                 {language === 'sw' ? 'Kiwango cha Ujuzi' : 'Skill Tier'}
               </label>
               <select
-                value={prefForm.skill_tier}
+                value={prefForm.skill_tier ?? 'beginner'}
                 onChange={(e) => setPrefForm((p) => ({ ...p, skill_tier: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -1742,7 +2136,7 @@ export const AiTutorPage: React.FC = () => {
                 {language === 'sw' ? 'Lugha ya Masomo' : 'Teaching Language'}
               </label>
               <select
-                value={prefForm.preferred_language}
+                value={prefForm.preferred_language ?? 'en'}
                 onChange={(e) => setPrefForm((p) => ({ ...p, preferred_language: e.target.value === 'sw' ? 'sw' : 'en' }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -1757,7 +2151,7 @@ export const AiTutorPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={prefForm.time_commitment}
+                value={prefForm.time_commitment ?? ''}
                 onChange={(e) => setPrefForm((p) => ({ ...p, time_commitment: e.target.value }))}
                 placeholder="e.g. 45 mins daily"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
@@ -1769,7 +2163,7 @@ export const AiTutorPage: React.FC = () => {
                 {language === 'sw' ? 'Sauti ya Elara' : 'Elara Voice Preset'}
               </label>
               <select
-                value={prefForm.voice_name}
+                value={prefForm.voice_name ?? 'Zephyr'}
                 onChange={(e) => setPrefForm((p) => ({ ...p, voice_name: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               >
@@ -1787,7 +2181,7 @@ export const AiTutorPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={prefForm.prior_experience}
+                value={prefForm.prior_experience ?? ''}
                 onChange={(e) => setPrefForm((p) => ({ ...p, prior_experience: e.target.value }))}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
               />
@@ -1800,7 +2194,7 @@ export const AiTutorPage: React.FC = () => {
             </label>
             <input
               type="text"
-              value={prefForm.learning_goal}
+              value={prefForm.learning_goal ?? ''}
               onChange={(e) => setPrefForm((p) => ({ ...p, learning_goal: e.target.value }))}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
             />
@@ -1834,30 +2228,59 @@ export const AiTutorPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* BUY COIN PACKAGES MODAL */}
+      {/* BUY COIN PACKAGES MODAL (STEP 1: CHAGUA KIFURUSHI -> STEP 2: WEKA NAMBA TU & THIBITISHA) */}
       {buyCoinModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-3xl p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-3xl p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-500 mb-1">
                   <Coins className="w-4 h-4" />
-                  <span>ELARA VOICE COINS &amp; TIME PACKAGES</span>
+                  <span>ELARA AI COINS &amp; ACCESS PACKAGES</span>
                 </div>
                 <h3 className="text-xl font-bold text-[#0A0A0A] dark:text-white">
-                  {language === 'sw'
-                    ? 'Nunua Kifurushi cha Coin Ili Elara Azidi Kuongea Nawe'
-                    : 'Buy Coin Packages to Keep Speaking With Elara'}
+                  {selectedPackForPay
+                    ? language === 'sw'
+                      ? 'Thibitisha Malipo Kwa Namba ya Simu'
+                      : 'Confirm Payment With Your Phone Number'
+                    : !coinStatus.has_voice_access
+                    ? language === 'sw'
+                      ? 'Muda wa Try (Dk 30) Umeisha — Chagua Kifurushi cha Coin'
+                      : '30-Minute Trial Finished — Choose a Coin Package'
+                    : language === 'sw'
+                    ? 'Nunua Kifurushi cha Coin za Elara AI'
+                    : 'Buy Elara AI Coin Packages'}
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {language === 'sw'
-                    ? `Salio lako sasa: ${coinStatus.is_unlimited ? 'Unlimited Pass' : `${coinStatus.ai_coins} Coins (${formatCoinTime(coinStatus)})`}`
-                    : `Current balance: ${coinStatus.is_unlimited ? 'Unlimited Pass' : `${coinStatus.ai_coins} Coins (${formatCoinTime(coinStatus)})`}`}
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  {coinStatus.ai_lifetime
+                    ? language === 'sw'
+                      ? 'Akaunti yako tayari ina Unlimited Lifetime (No Payment Again)'
+                      : 'Your account already has Unlimited Lifetime access'
+                    : language === 'sw'
+                    ? `Hali ya sasa: ${
+                        coinStatus.mode === 'trial'
+                          ? `Try Dk 30 (${formatCountdownDisplay(liveRemainingSecs, coinStatus)})`
+                          : coinStatus.has_voice_access
+                          ? `${coinStatus.ai_coins} Coins · Imebaki ${formatCountdownDisplay(liveRemainingSecs, coinStatus)}`
+                          : 'Muda Umeisha (00:00)'
+                      }`
+                    : `Status: ${
+                        coinStatus.mode === 'trial'
+                          ? `30-Min Trial (${formatCountdownDisplay(liveRemainingSecs, coinStatus)})`
+                          : coinStatus.has_voice_access
+                          ? `${coinStatus.ai_coins} Coins · Remaining ${formatCountdownDisplay(liveRemainingSecs, coinStatus)}`
+                          : 'Expired (00:00)'
+                      }`}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setBuyCoinModalOpen(false)}
+                onClick={() => {
+                  setSelectedPackForPay(null);
+                  setCoinPayError('');
+                  setBuyCoinModalOpen(false);
+                }}
+                aria-label="Close modal"
                 className="p-2 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1865,103 +2288,151 @@ export const AiTutorPage: React.FC = () => {
             </div>
 
             {coinNotice && (
-              <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
-                {coinNotice}
+              <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>{coinNotice}</span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  {language === 'sw' ? 'Mtandao wa Malipo' : 'Payment Provider'}
-                </label>
-                <select
-                  value={coinProvider}
-                  onChange={(e) => setCoinProvider(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs font-semibold"
-                >
-                  <option value="M-Pesa">M-Pesa (Vodacom)</option>
-                  <option value="Mixx by Yas">Mixx by Yas (Tigo Pesa)</option>
-                  <option value="Airtel Money">Airtel Money</option>
-                  <option value="HaloPesa">HaloPesa</option>
-                </select>
+            {coinPayError && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-semibold text-red-700 dark:text-red-300">
+                {coinPayError}
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  {language === 'sw' ? 'Namba ya Simu' : 'Mobile Money Phone'}
-                </label>
-                <input
-                  type="tel"
-                  value={coinPhone}
-                  onChange={(e) => setCoinPhone(e.target.value)}
-                  placeholder="0712 000 000"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-xs"
-                />
-              </div>
-            </div>
+            )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {(dashboard?.coinPackages || []).map((pkg) => {
-                const isUnlimited = pkg.tier === 'unlimited';
-                return (
-                  <div
-                    key={pkg.id}
-                    className={`rounded-2xl p-4 border flex flex-col justify-between gap-3 ${
-                      isUnlimited
-                        ? 'bg-[#0A0A0A] text-white border-amber-500/60 sm:col-span-2'
-                        : 'bg-slate-50 dark:bg-[#0F0F0F] border-slate-200 dark:border-neutral-800'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-500 mb-1">
-                          {isUnlimited ? <Crown className="w-3.5 h-3.5" /> : <Coins className="w-3.5 h-3.5" />}
-                          <span>{pkg.tier.toUpperCase()}</span>
-                        </div>
-                        <h4
-                          className={`text-sm font-bold ${
-                            isUnlimited ? 'text-white' : 'text-[#0A0A0A] dark:text-white'
-                          }`}
-                        >
-                          {language === 'sw' ? pkg.name_sw : pkg.name_en}
-                        </h4>
-                        <p
-                          className={`text-xs mt-0.5 ${
-                            isUnlimited ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {language === 'sw' ? pkg.duration_sw : pkg.duration_en}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="text-sm font-extrabold font-mono tabular-nums">
-                          TZS {pkg.price_tzs.toLocaleString()}
-                        </div>
-                        <div className="text-[11px] font-mono text-amber-500">
-                          +{pkg.coins} Coins
-                        </div>
-                      </div>
+            {selectedPackForPay ? (
+              /* STEP 2: NUMBER-ONLY CONFIRMATION */
+              <form onSubmit={handleConfirmBuyCoin} className="space-y-4">
+                <div className="p-4 rounded-2xl border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-[#0F0F0F] flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-amber-500">
+                      {selectedPackForPay.is_lifetime ? 'LIFETIME UNLIMITED' : `${selectedPackForPay.coins} COINS`}
                     </div>
-
+                    <div className="text-base font-extrabold text-[#0A0A0A] dark:text-white mt-0.5">
+                      {language === 'sw' ? selectedPackForPay.name_sw : selectedPackForPay.name_en}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {language === 'sw' ? selectedPackForPay.duration_sw : selectedPackForPay.duration_en}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-lg font-extrabold font-mono tabular-nums text-[#0A0A0A] dark:text-white">
+                      TZS {selectedPackForPay.price_tzs.toLocaleString()}
+                    </div>
                     <button
                       type="button"
-                      disabled={buyingPackId === pkg.id}
-                      onClick={() => handleBuyCoinPack(pkg.id)}
-                      style={{ backgroundColor: accentColor }}
-                      className="w-full py-2.5 rounded-xl text-white text-xs font-extrabold whitespace-nowrap hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                      onClick={() => {
+                        setSelectedPackForPay(null);
+                        setCoinPayError('');
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold hover:underline mt-1 cursor-pointer"
+                      style={{ color: accentColor }}
                     >
-                      {buyingPackId === pkg.id
-                        ? language === 'sw'
-                          ? 'Inalipa...'
-                          : 'Activating...'
-                        : language === 'sw'
-                        ? `Buy Coin · TZS ${pkg.price_tzs.toLocaleString()}`
-                        : `Buy Package · TZS ${pkg.price_tzs.toLocaleString()}`}
+                      <ArrowLeft className="w-3 h-3" />
+                      <span>{language === 'sw' ? 'Badili Kifurushi' : 'Change Package'}</span>
                     </button>
                   </div>
-                );
-              })}
-            </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#0A0A0A] dark:text-white mb-1.5">
+                    {language === 'sw'
+                      ? 'Weka Namba Yako ya Simu Ili Kuthibitisha Malipo'
+                      : 'Enter Your Phone Number to Confirm Payment'}
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="tel"
+                      required
+                      autoFocus
+                      value={coinPhone ?? ''}
+                      onChange={(e) => setCoinPhone(e.target.value)}
+                      placeholder="0712 345 678"
+                      className="w-full pl-10 pr-4 py-3.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-300 dark:border-neutral-700 text-base font-mono font-bold text-[#0A0A0A] dark:text-white focus:outline-none focus:border-[var(--brand-accent)]"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={Boolean(buyingPackId)}
+                  style={{ backgroundColor: accentColor }}
+                  className="w-full py-3.5 rounded-xl text-white text-sm font-extrabold uppercase tracking-wide hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  {buyingPackId
+                    ? language === 'sw'
+                      ? 'Inathibitisha Malipo...'
+                      : 'Confirming Payment...'
+                    : language === 'sw'
+                    ? `Thibitisha Malipo · TZS ${selectedPackForPay.price_tzs.toLocaleString()}`
+                    : `Confirm Payment · TZS ${selectedPackForPay.price_tzs.toLocaleString()}`}
+                </button>
+              </form>
+            ) : (
+              /* STEP 1: CHOOSE ONE OF THE 7 EXACT COIN PACKAGES */
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(dashboard?.coinPackages || []).map((pkg) => {
+                  const isUnlimited = Boolean(pkg.is_lifetime || pkg.tier === 'unlimited');
+                  return (
+                    <button
+                      key={pkg.id}
+                      type="button"
+                      onClick={() => {
+                        setCoinNotice('');
+                        setCoinPayError('');
+                        setSelectedPackForPay(pkg);
+                      }}
+                      className={`text-left rounded-2xl p-4 border flex flex-col justify-between gap-3 transition-colors cursor-pointer ${
+                        isUnlimited
+                          ? 'bg-[#0A0A0A] text-white border-amber-500/70 sm:col-span-2 hover:border-amber-400'
+                          : 'bg-slate-50 dark:bg-[#0F0F0F] border-slate-200 dark:border-neutral-800 hover:border-[var(--brand-accent)]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div>
+                          <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-500 mb-1">
+                            {isUnlimited ? <Crown className="w-3.5 h-3.5" /> : <Coins className="w-3.5 h-3.5" />}
+                            <span>{isUnlimited ? 'LIFETIME PASS' : `${pkg.coins} COINS`}</span>
+                          </div>
+                          <h4
+                            className={`text-sm font-bold ${
+                              isUnlimited ? 'text-white' : 'text-[#0A0A0A] dark:text-white'
+                            }`}
+                          >
+                            {language === 'sw' ? pkg.name_sw : pkg.name_en}
+                          </h4>
+                          <p
+                            className={`text-xs mt-0.5 ${
+                              isUnlimited ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {language === 'sw' ? pkg.duration_sw : pkg.duration_en}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-sm font-extrabold font-mono tabular-nums">
+                            TZS {pkg.price_tzs.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] font-mono text-amber-500">
+                            {isUnlimited ? 'No Payment Again' : `${pkg.coins} Coins`}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{ backgroundColor: accentColor }}
+                        className="w-full py-2.5 rounded-xl text-white text-xs font-extrabold text-center"
+                      >
+                        {language === 'sw'
+                          ? `Chagua Kifurushi · TZS ${pkg.price_tzs.toLocaleString()}`
+                          : `Select Package · TZS ${pkg.price_tzs.toLocaleString()}`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

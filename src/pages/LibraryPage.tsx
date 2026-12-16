@@ -13,11 +13,16 @@ import {
   Lock,
   Printer,
   FolderOpen,
+  ChevronLeft,
   ChevronRight,
+  ArrowUpRight,
+  Megaphone,
   X,
+  Eye,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { apiRequest } from '../lib/api.ts';
+import { SocialPostCard } from '../components/SocialPostsHub.tsx';
 
 const LANDSCAPE_BOOK_COVERS = [
   '/src/assets/images/library_reading_hall_1796459656377.jpg',
@@ -78,6 +83,104 @@ export const LibraryPage: React.FC = () => {
   const [selectedLevelCard, setSelectedLevelCard] = useState<string | null>(null);
   const [selectedCategoryCard, setSelectedCategoryCard] = useState<string | null>(null);
   const pdfFrameRef = React.useRef<HTMLIFrameElement | null>(null);
+  const libCarouselRef = React.useRef<HTMLDivElement | null>(null);
+  const [libShowcasePaused, setLibShowcasePaused] = useState(false);
+  const [libraryUpdatePosts, setLibraryUpdatePosts] = useState<any[]>([]);
+
+  const libraryShowcaseSlides = [
+    {
+      id: 'digital-study',
+      tab: 'books' as const,
+      tag: 'Smart Bookshelf',
+      title: language === 'sw' ? 'Vitabu vya Kidijitali & PDF' : 'Digital Textbooks & Reading Studio',
+      desc:
+        language === 'sw'
+          ? 'Pakua na usome vitabu vyote vya sayansi, hisabati, hadithi na uhandisi.'
+          : 'Download and read curated academic textbooks, guides, and literature online.',
+      image: '/src/assets/images/library_digital_study_1797103059228.jpg',
+    },
+    {
+      id: 'exam-archive',
+      tab: 'exams' as const,
+      tag: 'Past Papers',
+      title: language === 'sw' ? 'Kumbukumbu ya Mitihani ya NECTA & Mock' : 'NECTA, TAHOSSA & Regional Exam Papers',
+      desc:
+        language === 'sw'
+          ? 'Mitihani ya miaka iliyopita pamoja na miongozo ya usahihishaji.'
+          : 'Verified national and regional examination papers organized by level and year.',
+      image: '/src/assets/images/library_exam_papers_1797103058948.jpg',
+    },
+    {
+      id: 'reading-hall',
+      tab: 'books' as const,
+      tag: 'Study Hall',
+      title: language === 'sw' ? 'Ukumbi wa Kujisomea Mtandaoni' : 'Quiet Reading & Research Archive',
+      desc:
+        language === 'sw'
+          ? 'Hifadhi vitabu unavyopenda na fuatilia maendeleo ya usomaji wako.'
+          : 'Bookmark your favorite study resources and resume chapters anytime.',
+      image: '/src/assets/images/library_reading_hall_1796459656377.jpg',
+    },
+    {
+      id: 'science-series',
+      tab: 'books' as const,
+      tag: 'STEM Series',
+      title: language === 'sw' ? 'Mfululizo wa Vitabu vya Sayansi' : 'Physics, Chemistry & Biology Series',
+      desc:
+        language === 'sw'
+          ? 'Majaribio ya maabara, kanuni za sayansi na mazoezi ya mitihani.'
+          : 'Comprehensive STEM reference books for O-Level, A-Level, and college students.',
+      image: '/src/assets/images/book_cover_sciences_1796459655634.jpg',
+    },
+    {
+      id: 'algo-books',
+      tab: 'books' as const,
+      tag: 'Algorithms',
+      title: language === 'sw' ? 'Vitabu vya Teknolojia & Hisabati' : 'Mathematics & Computing Reference Shelf',
+      desc:
+        language === 'sw'
+          ? 'Misingi ya hisabati na kompyuta kwa wanafunzi wa vyuo na sekondari.'
+          : 'Essential mathematics, logic, and computational problem-solving books.',
+      image: '/src/assets/images/book_cover_algorithms_1796459654735.jpg',
+    },
+    {
+      id: 'campus-hub',
+      tab: 'exams' as const,
+      tag: 'Timed Practice',
+      title: language === 'sw' ? 'Majaribio ya Muda & Alama Papo Hapo' : 'Timed Exam Simulator & Instant Grading',
+      desc:
+        language === 'sw'
+          ? 'Fanya mitihani kwa kipima muda na upate matokeo na majibu sahihi mara moja.'
+          : 'Take timed practice exams with automated scoring and detailed explanations.',
+      image: '/src/assets/images/hero_smartothro_campus_1796459654340.jpg',
+    },
+  ];
+
+  useEffect(() => {
+    if (activeBook || activeExam || libShowcasePaused) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+
+    const timer = setInterval(() => {
+      const container = libCarouselRef.current;
+      if (!container) return;
+      const { scrollLeft, scrollWidth, clientWidth } = container;
+      if (scrollLeft + clientWidth >= scrollWidth - 10) {
+        container.scrollTo({ left: 0, behavior: 'smooth' });
+      } else {
+        container.scrollBy({ left: 340, behavior: 'smooth' });
+      }
+    }, 4500);
+    return () => clearInterval(timer);
+  }, [activeBook, activeExam, libShowcasePaused]);
+
+  const scrollLibShowcase = (dir: number) => {
+    if (libCarouselRef.current) {
+      libCarouselRef.current.scrollBy({ left: dir * 340, behavior: 'smooth' });
+    }
+  };
 
   const hasPremium = Boolean(user?.is_premium === 1 || isPremiumLocal);
 
@@ -183,7 +286,15 @@ export const LibraryPage: React.FC = () => {
     apiRequest<{ categories: any[] }>('/api/library/categories')
       .then((r) => setCategories(r.categories || []))
       .catch(() => {});
-  }, []);
+    apiRequest<{ posts: any[] }>('/api/posts?limit=15', { token })
+      .then((r) => {
+        const filtered = (r.posts || []).filter((p) =>
+          ['book', 'exam', 'result', 'school_update'].includes(String(p.post_type || ''))
+        );
+        setLibraryUpdatePosts(filtered.length > 0 ? filtered : (r.posts || []).slice(0, 4));
+      })
+      .catch(() => {});
+  }, [token]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -645,24 +756,104 @@ export const LibraryPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-      {/* Library Banner */}
-      <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-neutral-800 min-h-[210px] flex items-end">
-        <img
-          src="/src/assets/images/library_reading_hall_1796459656377.jpg"
-          alt="ELARA LEARN Library reading hall"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A]/95 via-[#0A0A0A]/65 to-transparent" />
-        <div className="relative z-10 p-6 sm:p-8 text-white max-w-2xl">
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2">{t('smartLibrary')}</h1>
-          <p className="text-sm text-slate-200">
-            {language === 'sw'
-              ? 'Soma vitabu vya masomo, hadithi, kamusi, mitihani ya zamani, na majaribio ya kila siku.'
-              : 'Read school books, stories, dictionaries, past papers, daily quizzes, and timed exams.'}
-          </p>
+      {/* TOP AUTO-SCROLLING LIBRARY SHOWCASE DASHBOARD (HomePage Style) */}
+      <section
+        onMouseEnter={() => setLibShowcasePaused(true)}
+        onMouseLeave={() => setLibShowcasePaused(false)}
+        className="space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0A0A0A] dark:text-white">
+              {t('smartLibrary')}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              {language === 'sw'
+                ? 'Vitabu vya masomo, kamusi na kumbukumbu za mitihani zinazosonga kulia.'
+                : 'Auto-scrolling library cards featuring study textbooks, references, and past exam papers.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => scrollLibShowcase(-1)}
+              aria-label="Scroll left"
+              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#141414] flex items-center justify-center text-[#0A0A0A] dark:text-white hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollLibShowcase(1)}
+              aria-label="Scroll right"
+              className="w-8 h-8 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#141414] flex items-center justify-center text-[#0A0A0A] dark:text-white hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      </div>
+
+        <div
+          ref={libCarouselRef}
+          className="flex gap-4 overflow-x-auto pb-2 snap-x snap-mandatory scroll-smooth"
+          style={{ scrollbarWidth: 'thin' }}
+        >
+          {libraryShowcaseSlides.map((slide) => (
+            <div
+              key={slide.id}
+              className="snap-start shrink-0 w-[86%] sm:w-[48%] lg:w-[32%] bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl overflow-hidden flex flex-col justify-between"
+            >
+              <div>
+                <div className="aspect-[16/9] bg-neutral-900 overflow-hidden relative">
+                  <img
+                    src={slide.image}
+                    alt={slide.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                  <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full bg-black/70 text-white text-xs font-medium backdrop-blur-xs">
+                      {slide.tag}
+                    </span>
+                  </div>
+                  <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-xs font-semibold text-white/95">
+                    <span>{t('smartLibrary')}</span>
+                  </div>
+                </div>
+                <div className="p-4">
+                  <h3 className="text-sm sm:text-base font-bold text-[#0A0A0A] dark:text-white mb-1 line-clamp-1">
+                    {slide.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                    {slide.desc}
+                  </p>
+                </div>
+              </div>
+
+              <div className="px-4 pb-4 pt-1 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMainTab(slide.tab)}
+                  style={{ backgroundColor: accentColor }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{language === 'sw' ? 'Fungua' : 'Open'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMainTab(slide.tab)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                >
+                  <span>{slide.tab === 'exams' ? t('libraryExamsTab') : t('libraryBooksTab')}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Library Internal Tabs: Books | Examinations | Saved & Recent */}
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -694,7 +885,7 @@ export const LibraryPage: React.FC = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={searchQuery}
+              value={searchQuery ?? ''}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('searchPlaceholder')}
               className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-700 text-sm text-[#0A0A0A] dark:text-white focus:outline-none"
@@ -756,8 +947,8 @@ export const LibraryPage: React.FC = () => {
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
                       <div className="absolute bottom-3 left-4 right-4 text-white">
-                        <div className="text-[10px] font-mono uppercase tracking-wider text-amber-300">
-                          {book.pages}p · {book.year}
+                        <div className="text-xs font-medium text-amber-200">
+                          {language === 'sw' ? `Kurasa ${book.pages}` : `${book.pages} pages`} · {book.year}
                           {book.file_path ? ' · PDF' : ''}
                         </div>
                         <h3 className="text-base sm:text-lg font-extrabold leading-snug line-clamp-1 mt-0.5">
@@ -768,9 +959,9 @@ export const LibraryPage: React.FC = () => {
                     </div>
 
                     {/* Visible Book BIO */}
-                    <div className="p-5 pb-3 space-y-2">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        BIO / {language === 'sw' ? 'Maelezo ya Kitabu' : 'Book Summary'}
+                    <div className="p-5 pb-3 space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {language === 'sw' ? 'Maelezo ya Kitabu (Bio)' : 'Book Summary (Bio)'}
                       </div>
                       <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
                         {bookBio}
@@ -1235,6 +1426,55 @@ export const LibraryPage: React.FC = () => {
         </div>
       )}
 
+      {/* BOTTOM LIBRARY, EXAMS & BOOKS UPDATES SECTION */}
+      <section className="pt-6 border-t border-slate-200 dark:border-neutral-800 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Megaphone className="w-5 h-5 theme-accent-text" />
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-[#0A0A0A] dark:text-white">
+                {language === 'sw' ? 'Updates za Maktaba, Vitabu & Mitihani' : 'Library, Books & Exam Updates'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {language === 'sw'
+                  ? 'Vitabu vipya, mitihani ya zamani, na taarifa zilizopostiwa na walimu na wanafunzi'
+                  : 'Newly posted books, past papers, results, and academic updates from members'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('settings')}
+            className="px-4 py-2 rounded-xl theme-accent-btn text-xs font-semibold cursor-pointer"
+          >
+            {language === 'sw' ? '+ Posti Kitabu / Mtihani' : '+ Post Book / Exam'}
+          </button>
+        </div>
+
+        {libraryUpdatePosts.length === 0 ? (
+          <div className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+            {language === 'sw'
+              ? 'Updates mpya za vitabu na mitihani zinazopostiwa zitaonekana hapa.'
+              : 'New library books, past papers, and exam updates posted by members will appear here.'}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {libraryUpdatePosts.map((post) => (
+              <SocialPostCard
+                key={`lib-upd-${post.id}`}
+                post={post}
+                onUpdated={(upd) =>
+                  setLibraryUpdatePosts((prev) => prev.map((p) => (p.id === upd.id ? upd : p)))
+                }
+                onDeleted={(id) =>
+                  setLibraryUpdatePosts((prev) => prev.filter((p) => Number(p.id) !== id))
+                }
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* EXAM PDF PAPER PREVIEW & PRINT MODAL */}
       {pdfPreviewExam && (
         <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
@@ -1342,7 +1582,7 @@ export const LibraryPage: React.FC = () => {
                     {language === 'sw' ? 'Mtandao wa Malipo' : 'Payment Provider'}
                   </label>
                   <select
-                    value={vipProvider}
+                    value={vipProvider ?? 'M-Pesa'}
                     onChange={(e) => setVipProvider(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"
                   >
@@ -1359,7 +1599,7 @@ export const LibraryPage: React.FC = () => {
                   <input
                     type="tel"
                     required
-                    value={vipPhone}
+                    value={vipPhone ?? ''}
                     onChange={(e) => setVipPhone(e.target.value)}
                     placeholder="0712 000 000"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-700 text-sm"

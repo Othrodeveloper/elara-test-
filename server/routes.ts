@@ -18,11 +18,14 @@ import {
   revokeSession,
   setUserSessionCookie,
   clearUserSessionCookie,
+  touchUserPresence,
+  markUserOffline,
   verifyPassword,
 } from './auth.ts';
 import {
   buildElaraSystemInstruction,
   COIN_PACKAGES,
+  consumeVoiceSeconds,
   extractOnboardingFromTranscript,
   generatePersonalizedLearningPlan,
   generateTutorReply,
@@ -33,6 +36,7 @@ import {
   ONBOARDING_QUESTIONS,
   processOnboardingStep,
   summarizeElaraSession,
+  synthesizeElaraSpeech,
 } from './ai.ts';
 import {
   ensureFreshFeedsInBackground,
@@ -45,9 +49,11 @@ export const apiRouter = Router();
 const UPLOAD_BOOKS_DIR = path.resolve(process.cwd(), 'uploads', 'books');
 const UPLOAD_EXAMS_DIR = path.resolve(process.cwd(), 'uploads', 'exams');
 const UPLOAD_SCHOOLS_DIR = path.resolve(process.cwd(), 'uploads', 'schools');
+const UPLOAD_POSTS_DIR = path.resolve(process.cwd(), 'uploads', 'posts');
 fs.mkdirSync(UPLOAD_BOOKS_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_EXAMS_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_SCHOOLS_DIR, { recursive: true });
+fs.mkdirSync(UPLOAD_POSTS_DIR, { recursive: true });
 
 function escapeHtmlText(str: unknown): string {
   return String(str ?? '')
@@ -104,7 +110,8 @@ function saveBase64PdfToDir(
 
 function saveBase64ImageToDir(
   baseDir: string,
-  base64Payload: string
+  base64Payload: string,
+  publicPrefix = '/api/uploads/schools'
 ): { publicUrl: string; error?: string } {
   const raw = String(base64Payload || '').trim();
   if (!raw) return { publicUrl: '', error: 'Empty image payload.' };
@@ -132,13 +139,13 @@ function saveBase64ImageToDir(
   } else {
     return { publicUrl: '', error: 'Only valid PNG, JPEG, or WEBP images are supported.' };
   }
-  const storedName = `school_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+  const storedName = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
   const target = path.resolve(baseDir, storedName);
   if (!target.startsWith(baseDir + path.sep)) {
     return { publicUrl: '', error: 'Invalid upload destination.' };
   }
   fs.writeFileSync(target, buffer);
-  return { publicUrl: `/api/uploads/schools/${storedName}` };
+  return { publicUrl: `${publicPrefix}/${storedName}` };
 }
 
 function buildOfficialNectaUrl(schoolNumber: string, level: string, year = 2025): string {
@@ -157,6 +164,9 @@ function sanitizeAvatarUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (trimmed.startsWith('/api/uploads/') || trimmed.startsWith('/src/assets/')) {
+    return trimmed;
+  }
   if (
     /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) &&
     trimmed.length <= 350_000
@@ -166,12 +176,153 @@ function sanitizeAvatarUrl(raw: unknown): string {
   return '';
 }
 
+function isUserOnlineNow(lastActiveAt: unknown): boolean {
+  if (typeof lastActiveAt !== 'string' || !lastActiveAt.trim()) return false;
+  const ms = Date.parse(lastActiveAt);
+  return Number.isFinite(ms) && ms > Date.now() - 55_000;
+}
+
+function resolveMemberNickname(rawNickname: unknown, fullName: unknown): string {
+  const clean = String(rawNickname || '').trim().replace(/^@+/, '');
+  if (clean) return clean;
+  return String(fullName || 'member')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'member';
+}
+
+function buildPhoneVariants(raw: string): string[] {
+  const trimmed = String(raw || '').trim();
+  const compact = trimmed.replace(/[\s\-()]+/g, '');
+  const digits = compact.replace(/[^0-9]/g, '');
+  const set = new Set<string>();
+  if (trimmed) set.add(trimmed);
+  if (compact) set.add(compact);
+  if (digits) set.add(digits);
+  if (digits.startsWith('0') && digits.length >= 9) {
+    set.add(`255${digits.slice(1)}`);
+    set.add(`+255${digits.slice(1)}`);
+    set.add(digits.slice(1));
+  } else if (digits.startsWith('255') && digits.length >= 11) {
+    set.add(`0${digits.slice(3)}`);
+    set.add(`+${digits}`);
+    set.add(digits.slice(3));
+  } else if (digits.length === 9 && /^[67]/.test(digits)) {
+    set.add(`0${digits}`);
+    set.add(`255${digits}`);
+    set.add(`+255${digits}`);
+  }
+  return Array.from(set).filter(Boolean);
+}
+
+function findMatchingUsersByIdentifier(rawLogin: string): (Record<string, unknown> & { id: number; password_hash: string; role: string; status: string; verification_status?: string })[] {
+  const cleanLower = rawLogin.trim().toLowerCase();
+  const cleanHandle = cleanLower.replace(/^@+/, '');
+  const phoneVariants = buildPhoneVariants(rawLogin);
+  const digitOnlyVariants = Array.from(
+    new Set(phoneVariants.map((p) => p.replace(/[^0-9]/g, '')).filter((d) => d.length >= 6))
+  );
+
+  let sql = `
+    SELECT * FROM users
+    WHERE LOWER(TRIM(email)) = ?
+       OR LOWER(TRIM(full_name)) = ?
+       OR (nickname != '' AND REPLACE(LOWER(TRIM(nickname)), '@', '') = ?)
+  `;
+  const params: unknown[] = [cleanLower, cleanLower, cleanHandle];
+
+  if (phoneVariants.length > 0) {
+    const placeholders = phoneVariants.map(() => '?').join(',');
+    sql += ` OR (phone != '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '(', ''), ')', ''), '.', '') IN (${placeholders}))`;
+    params.push(...phoneVariants);
+  }
+  if (digitOnlyVariants.length > 0) {
+    const placeholders = digitOnlyVariants.map(() => '?').join(',');
+    sql += ` OR (phone != '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), '.', '') IN (${placeholders}))`;
+    params.push(...digitOnlyVariants);
+  }
+
+  return db.prepare(sql).all(...params) as (Record<string, unknown> & {
+    id: number;
+    password_hash: string;
+    role: string;
+    status: string;
+    verification_status?: string;
+  })[];
+}
+
+function refreshAutoVerification(userId: number): void {
+  try {
+    const userRow = db
+      .prepare(`SELECT id, verification_status, is_verified FROM users WHERE id = ?`)
+      .get(userId) as { id: number; verification_status?: string; is_verified?: number } | undefined;
+    if (!userRow || userRow.verification_status === 'rejected') return;
+    const postsCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM user_posts WHERE user_id = ? AND status = 'published'`).get(userId) as { c: number }
+    ).c;
+    const likesCount = (
+      db.prepare(`SELECT COALESCE(SUM(likes_count), 0) as c FROM user_posts WHERE user_id = ?`).get(userId) as { c: number }
+    ).c;
+    const followersCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM user_follows WHERE following_id = ?`).get(userId) as { c: number }
+    ).c;
+    if (postsCount >= 5 || likesCount >= 10 || followersCount >= 5) {
+      db.prepare(`UPDATE users SET is_verified = 1 WHERE id = ?`).run(userId);
+    }
+  } catch {
+    // Non-fatal auto-verify calculation
+  }
+}
+
+function getUserSocialCounts(userId: number) {
+  const followers_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_follows WHERE following_id = ?`).get(userId) as { c: number }
+  ).c;
+  const following_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_follows WHERE follower_id = ?`).get(userId) as { c: number }
+  ).c;
+  const posts_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_posts WHERE user_id = ? AND status = 'published'`).get(userId) as { c: number }
+  ).c;
+  const post_exams_count = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM user_posts WHERE user_id = ? AND post_type = 'exam' AND status = 'published'`)
+      .get(userId) as { c: number }
+  ).c;
+  const teacher_exams_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM examinations WHERE teacher_id = ? AND status = 'published'`).get(userId) as {
+      c: number;
+    }
+  ).c;
+  const likes_received = (
+    db.prepare(`SELECT COALESCE(SUM(likes_count), 0) as c FROM user_posts WHERE user_id = ?`).get(userId) as { c: number }
+  ).c;
+  const account_likes_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_account_likes WHERE target_user_id = ?`).get(userId) as { c: number }
+  ).c;
+  return {
+    followers_count,
+    following_count,
+    posts_count,
+    exams_count: post_exams_count + teacher_exams_count,
+    likes_received,
+    account_likes_count,
+  };
+}
+
 function safeUserRow(row: Record<string, unknown>) {
-  const unlimitedUntil = String(row.ai_unlimited_until || '');
-  const isUnlimited = Boolean(unlimitedUntil && Date.parse(unlimitedUntil) > Date.now());
+  const uid = Number(row.id || 0);
+  const coinStatus = uid > 0 ? getUserCoinStatus(uid) : null;
+  const social =
+    uid > 0
+      ? getUserSocialCounts(uid)
+      : { followers_count: 0, following_count: 0, posts_count: 0, exams_count: 0, likes_received: 0, account_likes_count: 0 };
   return {
     id: row.id,
     full_name: row.full_name,
+    nickname: row.nickname || '',
+    bio: row.bio || '',
     email: row.email,
     phone: row.phone,
     education_level: row.education_level || '',
@@ -183,13 +334,27 @@ function safeUserRow(row: Record<string, unknown>) {
     role: row.role,
     status: row.status,
     avatar_url: row.avatar_url || '',
+    cover_url: row.cover_url || '',
     language_pref: row.language_pref,
     theme_pref: row.theme_pref,
     teacher_approved: row.teacher_approved,
+    is_verified: Number(row.is_verified || 0),
+    verification_status: String(row.verification_status || 'approved'),
+    followers_count: social.followers_count,
+    following_count: social.following_count,
+    posts_count: social.posts_count,
+    exams_count: social.exams_count,
+    likes_received: social.likes_received,
+    account_likes_count: social.account_likes_count,
+    is_online: isUserOnlineNow(row.last_active_at),
+    last_active_at: String(row.last_active_at || ''),
     is_premium: Number(row.is_premium || 0),
-    ai_coins: isUnlimited ? Math.max(999, Number(row.ai_coins ?? 999)) : Number(row.ai_coins ?? 15),
-    ai_voice_seconds: Number(row.ai_voice_seconds ?? 300),
-    ai_unlimited_until: unlimitedUntil,
+    ai_coins: coinStatus ? coinStatus.ai_coins : Number(row.ai_coins ?? 30),
+    ai_voice_seconds: coinStatus ? coinStatus.ai_voice_seconds : Number(row.ai_voice_seconds ?? 1800),
+    ai_unlimited_until: coinStatus ? coinStatus.ai_unlimited_until : String(row.ai_unlimited_until || ''),
+    ai_package_expires_at: coinStatus ? coinStatus.ai_package_expires_at : String(row.ai_package_expires_at || ''),
+    ai_package_label: coinStatus ? coinStatus.ai_package_label : String(row.ai_package_label || ''),
+    ai_lifetime: coinStatus?.ai_lifetime ? 1 : Number(row.ai_lifetime || 0),
     assigned_permissions: (() => {
       try {
         return JSON.parse(String(row.assigned_permissions || '[]'));
@@ -312,9 +477,18 @@ apiRouter.get('/search', (req, res) => {
 // STUDENT / TEACHER AUTHENTICATION (Separate from Admin Portal)
 // ============================================================================
 
-apiRouter.post('/auth/register', (req, res) => {
+apiRouter.post('/auth/register', optionalAuth, (req: AuthedRequest, res) => {
+  if (req.user && req.user.role_scope === 'user') {
+    res.status(409).json({
+      error: 'Tayari umeingia kwenye akaunti yako. Bofya Log Out kwanza ili uweze kujisajili upya.',
+    });
+    return;
+  }
+
   const {
     full_name,
+    nickname,
+    bio,
     email,
     phone,
     education_level,
@@ -337,6 +511,11 @@ apiRouter.post('/auth/register', (req, res) => {
 
   const role = account_type === 'teacher' ? 'teacher' : 'student';
   const cleanName = String(full_name || '').trim();
+  const cleanNickname = String(nickname || cleanName.split(/\s+/)[0] || '')
+    .trim()
+    .replace(/^@+/, '')
+    .slice(0, 40);
+  const cleanBio = String(bio || '').trim().slice(0, 300);
   const cleanPhone = String(phone || '').trim();
   const normalizedPhone = cleanPhone.replace(/\s+/g, '');
   const rawEmail = String(email || '').trim().toLowerCase();
@@ -355,8 +534,10 @@ apiRouter.post('/auth/register', (req, res) => {
   const cleanQualification = role === 'teacher' ? String(qualification || '').trim() : '';
   const cleanExperience = role === 'teacher' ? String(experience_years || '').trim() : '';
   const safeAvatar = sanitizeAvatarUrl(avatar_url);
+  const cleanPassword = String(password || '').trim();
+  const cleanConfirm = confirm_password !== undefined ? String(confirm_password).trim() : undefined;
 
-  if (!cleanName || (!cleanPhone && !rawEmail) || !password) {
+  if (!cleanName || (!cleanPhone && !rawEmail) || !cleanPassword) {
     res.status(400).json({ error: 'Full name, phone number (or email), and password are required.' });
     return;
   }
@@ -380,43 +561,48 @@ apiRouter.post('/auth/register', (req, res) => {
     cleanEmail = `user_${phoneDigits}@othronekam.local`;
   }
 
-  if (String(password).length < 6) {
+  if (cleanPassword.length < 6) {
     res.status(400).json({ error: 'Password must be at least 6 characters.' });
     return;
   }
-  if (confirm_password !== undefined && password !== confirm_password) {
+  if (cleanConfirm !== undefined && cleanPassword !== cleanConfirm) {
     res.status(400).json({ error: 'Passwords do not match.' });
     return;
   }
 
-  const existingEmail = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
+  const existingEmail = db.prepare(`SELECT id FROM users WHERE LOWER(email) = ?`).get(cleanEmail);
   if (existingEmail) {
-    res.status(409).json({ error: 'An account with this email or phone number already exists.' });
+    res.status(409).json({ error: 'Akaunti yenye barua pepe hii tayari ipo. Tafadhali ingia kwenye akaunti yako (Sign In).' });
     return;
   }
   if (normalizedPhone) {
+    const phoneVariants = buildPhoneVariants(normalizedPhone);
+    const placeholders = phoneVariants.map(() => '?').join(',');
     const existingPhone = db
-      .prepare(`SELECT id FROM users WHERE REPLACE(phone, ' ', '') = ? AND phone != ''`)
-      .get(normalizedPhone);
+      .prepare(`SELECT id FROM users WHERE phone != '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '(', ''), ')', ''), '.', '') IN (${placeholders})`)
+      .get(...phoneVariants);
     if (existingPhone) {
-      res.status(409).json({ error: 'An account with this phone number already exists.' });
+      res.status(409).json({ error: 'Akaunti yenye namba hii ya simu tayari ipo. Tafadhali ingia (Sign In).' });
       return;
     }
   }
 
   const teacherApproved = 0;
-  const hash = hashPassword(String(password));
+  const hash = hashPassword(cleanPassword);
 
   const info = db
     .prepare(
       `INSERT INTO users (
-         full_name, email, phone, education_level, school_name, combination,
+         full_name, nickname, bio, email, phone, education_level, school_name, combination,
          teaching_subject, qualification, experience_years, avatar_url,
-         password_hash, role, status, teacher_approved
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
+         password_hash, role, status, teacher_approved, is_verified, verification_status,
+         ai_coins, ai_voice_seconds, ai_package_label, ai_lifetime
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 0, 'approved', 30, 1800, 'Free Try (30 Mins)', 0)`
     )
     .run(
       cleanName,
+      cleanNickname,
+      cleanBio,
       cleanEmail,
       cleanPhone,
       cleanLevel,
@@ -531,6 +717,7 @@ apiRouter.post('/auth/register', (req, res) => {
     }
   }
 
+  touchUserPresence(userId, true);
   const token = createSession(userId, 'user', true);
   setUserSessionCookie(req, res, token, true);
   const userRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId) as Record<string, unknown>;
@@ -558,38 +745,41 @@ apiRouter.post('/auth/register', (req, res) => {
 apiRouter.post('/auth/login', (req, res) => {
   const { identifier, email, password, remember } = req.body || {};
   const rawLogin = String(identifier || email || '').trim();
-  if (!rawLogin || !password) {
-    res.status(400).json({ error: 'Username, phone number, or email and password are required.' });
+  const rawPassword = String(password || '');
+  if (!rawLogin || !rawPassword) {
+    res.status(400).json({ error: 'Ingiza namba ya simu, jina au barua pepe pamoja na nenosiri.' });
     return;
   }
   const cleanLower = rawLogin.toLowerCase();
-  const cleanPhone = rawLogin.replace(/\s+/g, '');
   const limit = checkLoginRateLimit(`auth:${req.ip}:${cleanLower}`);
   if (!limit.allowed) {
     res.status(429).json({
-      error: `Too many login attempts. Please try again in ${limit.retryAfterSec} seconds.`,
+      error: `Majaribio mengi ya kuingia. Tafadhali subiri sekunde ${limit.retryAfterSec}.`,
     });
     return;
   }
 
-  const user = db
-    .prepare(
-      `SELECT * FROM users
-       WHERE LOWER(email) = ?
-          OR LOWER(full_name) = ?
-          OR (phone != '' AND REPLACE(phone, ' ', '') = ?)
-       LIMIT 1`
-    )
-    .get(cleanLower, cleanLower, cleanPhone) as
-    | (Record<string, unknown> & { id: number; password_hash: string; role: string; status: string })
-    | undefined;
-
-  if (!user || !verifyPassword(String(password), user.password_hash)) {
-    res.status(401).json({ error: 'Invalid credentials or password.' });
+  const candidates = findMatchingUsersByIdentifier(rawLogin);
+  if (candidates.length === 0) {
+    res.status(401).json({
+      error: 'Akaunti yenye taarifa hizo haijapatikana. Hakikisha namba yako ya simu au barua pepe uliyotumia kujisajili.',
+    });
     return;
   }
-  if (user.status === 'blocked') {
-    res.status(403).json({ error: 'This account has been suspended. Contact ELARA LEARN support.' });
+
+  const user = candidates.find(
+    (c) => verifyPassword(rawPassword, c.password_hash) || verifyPassword(rawPassword.trim(), c.password_hash)
+  );
+
+  if (!user) {
+    res.status(401).json({
+      error: 'Taarifa za kuingia hazilingani na akaunti hii. Hakikisha namba/barua pepe na nenosiri lako ni sahihi.',
+    });
+    return;
+  }
+
+  if (user.status === 'blocked' || user.verification_status === 'rejected') {
+    res.status(403).json({ error: 'Akaunti hii imezuiwa kwa muda. Wasiliana na msaada wa ELARA LEARN.' });
     return;
   }
 
@@ -600,7 +790,7 @@ apiRouter.post('/auth/login', (req, res) => {
 
   if (isAdminRole(user.role)) {
     const token = createSession(user.id, 'admin', persistSession);
-    logActivity(user.id, String(updated.email || cleanLower), 'ADMIN_LOGIN_SUCCESS', 'auth', String(user.id), 'Signed in via unified login');
+    logActivity(user.id, String(updated.email || cleanLower), 'ADMIN_LOGIN_SUCCESS', 'auth', String(user.id), 'Signed in via login');
     res.json({
       token,
       user: safeUserRow(updated),
@@ -609,19 +799,23 @@ apiRouter.post('/auth/login', (req, res) => {
     return;
   }
 
+  touchUserPresence(user.id, true);
+  const refreshedRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(user.id) as Record<string, unknown>;
   const token = createSession(user.id, 'user', persistSession);
   setUserSessionCookie(req, res, token, persistSession);
+  logActivity(user.id, String(updated.email || cleanLower), 'USER_LOGIN_SUCCESS', 'auth', String(user.id), `Logged in (${updated.full_name})`);
 
   res.json({
     token,
-    user: safeUserRow(updated),
+    user: safeUserRow(refreshedRow),
     isAdmin: false,
   });
 });
 
 apiRouter.get('/auth/session', optionalAuth, (req: AuthedRequest, res) => {
   if (req.user && req.user.role_scope === 'user') {
-    res.json({ authenticated: true, user: req.user });
+    const fullRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(req.user.id) as Record<string, unknown> | undefined;
+    res.json({ authenticated: true, user: fullRow ? safeUserRow(fullRow) : req.user });
     return;
   }
   res.json({ authenticated: false, user: null });
@@ -638,17 +832,20 @@ apiRouter.post('/auth/forgot-password', (req, res) => {
   res.json({
     ok: true,
     message:
-      'If an account exists for that contact, recovery instructions have been queued via the configured gateway.',
+      'Ombi la kurejesha nenosiri limepokelewa. Wasiliana na msaada wa WhatsApp au kituo cha msaada ikiwa huwezi kuingia.',
   });
 });
 
 apiRouter.get('/auth/me', requireAuth, (req: AuthedRequest, res) => {
-  res.json({ user: req.user });
+  const row = db.prepare(`SELECT * FROM users WHERE id = ?`).get(req.user!.id) as Record<string, unknown> | undefined;
+  res.json({ user: row ? safeUserRow(row) : req.user });
 });
 
 apiRouter.patch('/auth/profile', requireAuth, (req: AuthedRequest, res) => {
   const {
     full_name,
+    nickname,
+    bio,
     phone,
     education_level,
     school_name,
@@ -659,12 +856,34 @@ apiRouter.patch('/auth/profile', requireAuth, (req: AuthedRequest, res) => {
     language_pref,
     theme_pref,
     avatar_url,
+    avatar_base64,
+    cover_url,
+    cover_base64,
   } = req.body || {};
   const userId = req.user!.id;
-  const safeAvatar = avatar_url !== undefined ? sanitizeAvatarUrl(avatar_url) : null;
+  let safeAvatar = avatar_url !== undefined ? sanitizeAvatarUrl(avatar_url) : null;
+  if (typeof avatar_base64 === 'string' && avatar_base64.trim()) {
+    const savedAvatar = saveBase64ImageToDir(UPLOAD_POSTS_DIR, avatar_base64, '/api/uploads/posts');
+    if (savedAvatar.error) {
+      res.status(400).json({ error: savedAvatar.error });
+      return;
+    }
+    safeAvatar = savedAvatar.publicUrl;
+  }
+  let safeCover = cover_url !== undefined ? sanitizeAvatarUrl(cover_url) : null;
+  if (typeof cover_base64 === 'string' && cover_base64.trim()) {
+    const savedCover = saveBase64ImageToDir(UPLOAD_POSTS_DIR, cover_base64, '/api/uploads/posts');
+    if (savedCover.error) {
+      res.status(400).json({ error: savedCover.error });
+      return;
+    }
+    safeCover = savedCover.publicUrl;
+  }
   db.prepare(
     `UPDATE users SET
        full_name = COALESCE(?, full_name),
+       nickname = COALESCE(?, nickname),
+       bio = COALESCE(?, bio),
        phone = COALESCE(?, phone),
        education_level = COALESCE(?, education_level),
        school_name = COALESCE(?, school_name),
@@ -674,10 +893,13 @@ apiRouter.patch('/auth/profile', requireAuth, (req: AuthedRequest, res) => {
        experience_years = COALESCE(?, experience_years),
        language_pref = COALESCE(?, language_pref),
        theme_pref = COALESCE(?, theme_pref),
-       avatar_url = COALESCE(?, avatar_url)
+       avatar_url = COALESCE(?, avatar_url),
+       cover_url = COALESCE(?, cover_url)
      WHERE id = ?`
   ).run(
     full_name ? String(full_name).trim() : null,
+    nickname !== undefined ? String(nickname).trim().replace(/^@+/, '').slice(0, 40) : null,
+    bio !== undefined ? String(bio).trim().slice(0, 300) : null,
     phone !== undefined ? String(phone).trim() : null,
     education_level !== undefined ? String(education_level).trim() : null,
     school_name !== undefined ? String(school_name).trim() : null,
@@ -688,6 +910,7 @@ apiRouter.patch('/auth/profile', requireAuth, (req: AuthedRequest, res) => {
     language_pref === 'sw' || language_pref === 'en' ? language_pref : null,
     theme_pref === 'dark' || theme_pref === 'light' ? theme_pref : null,
     safeAvatar !== null ? safeAvatar : null,
+    safeCover !== null ? safeCover : null,
     userId
   );
 
@@ -695,7 +918,20 @@ apiRouter.patch('/auth/profile', requireAuth, (req: AuthedRequest, res) => {
   res.json({ user: safeUserRow(updated) });
 });
 
+apiRouter.post('/auth/heartbeat', requireAuth, (req: AuthedRequest, res) => {
+  touchUserPresence(req.user!.id, true);
+  res.json({ ok: true, is_online: true });
+});
+
+apiRouter.post('/auth/offline', optionalAuth, (req: AuthedRequest, res) => {
+  if (req.user) {
+    markUserOffline(req.user.id);
+  }
+  res.json({ ok: true, is_online: false });
+});
+
 apiRouter.post('/auth/logout', optionalAuth, (req: AuthedRequest, res) => {
+  if (req.user) markUserOffline(req.user.id);
   if (req.authToken) revokeSession(req.authToken);
   clearUserSessionCookie(req, res);
   res.json({ ok: true });
@@ -768,33 +1004,28 @@ apiRouter.post('/admin/auth/claim', (req, res) => {
 apiRouter.post('/admin/auth/login', (req, res) => {
   const { identifier, email, password, remember } = req.body || {};
   const rawLogin = String(identifier || email || '').trim();
-  if (!rawLogin || !password) {
-    res.status(400).json({ error: 'Administrator phone/email and password are required.' });
+  const rawPassword = String(password || '');
+  if (!rawLogin || !rawPassword) {
+    res.status(400).json({ error: 'Ingiza namba ya msimamizi na nenosiri.' });
     return;
   }
   const cleanLower = rawLogin.toLowerCase();
-  const cleanPhone = rawLogin.replace(/\s+/g, '');
   const limit = checkLoginRateLimit(`admin:${req.ip}:${cleanLower}`);
   if (!limit.allowed) {
     res.status(429).json({
-      error: `Too many administrator login attempts. Wait ${limit.retryAfterSec} seconds before retrying.`,
+      error: `Majaribio mengi. Subiri sekunde ${limit.retryAfterSec}.`,
     });
     return;
   }
 
-  const user = db
-    .prepare(
-      `SELECT * FROM users
-       WHERE LOWER(email) = ? OR LOWER(full_name) = ? OR (phone != '' AND REPLACE(phone, ' ', '') = ?)
-       LIMIT 1`
-    )
-    .get(cleanLower, cleanLower, cleanPhone) as
-    | (Record<string, unknown> & { id: number; password_hash: string; role: string; status: string })
-    | undefined;
+  const candidates = findMatchingUsersByIdentifier(rawLogin).filter((c) => isAdminRole(c.role));
+  const user = candidates.find(
+    (c) => verifyPassword(rawPassword, c.password_hash) || verifyPassword(rawPassword.trim(), c.password_hash)
+  );
 
-  if (!user || !isAdminRole(user.role) || !verifyPassword(String(password), user.password_hash)) {
+  if (!user) {
     logActivity(null, cleanLower, 'ADMIN_LOGIN_FAILED', 'auth', '', `IP: ${req.ip}`);
-    res.status(401).json({ error: 'Invalid administrator credentials.' });
+    res.status(401).json({ error: 'Ruhusa ya Msimamizi Mkuu pekee inahitajika.' });
     return;
   }
 
@@ -830,6 +1061,31 @@ apiRouter.get('/uploads/schools/:filename', (req, res) => {
   const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
   res.setHeader('Content-Type', mime);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  fs.createReadStream(safePath).pipe(res);
+});
+
+apiRouter.get('/uploads/posts/:filename', (req, res) => {
+  const safePath = resolveSafeUploadPath(UPLOAD_POSTS_DIR, String(req.params.filename || ''));
+  if (!safePath || !fs.existsSync(safePath)) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  const ext = path.extname(safePath).toLowerCase();
+  const mime =
+    ext === '.pdf'
+      ? 'application/pdf'
+      : ext === '.png'
+      ? 'image/png'
+      : ext === '.webp'
+      ? 'image/webp'
+      : ext === '.txt'
+      ? 'text/plain; charset=utf-8'
+      : 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (ext === '.pdf' && req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(safePath)}"`);
+  }
   fs.createReadStream(safePath).pipe(res);
 });
 
@@ -2208,6 +2464,544 @@ apiRouter.post('/study-notes', requireAuth, (req: AuthedRequest, res) => {
   res.status(201).json({ note, message: 'Nukuu zako zimehifadhiwa na zinasubiri uidhinishaji wa Msimamizi (Admin Pending).' });
 });
 
+// ============================================================================
+// COMMUNITY DIRECTORY, FOLLOWS, USER POSTS (EXAMS, BOOKS, UPDATES, RESULTS, IT)
+// ============================================================================
+
+apiRouter.get('/community/students', optionalAuth, (req: AuthedRequest, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const presence = typeof req.query.presence === 'string' ? req.query.presence.trim() : 'all';
+  const viewerId = req.user?.id || 0;
+
+  let sql = `
+    SELECT id, full_name, nickname, bio, avatar_url, education_level, school_name,
+           combination, role, is_verified, verification_status, last_active_at, created_at
+    FROM users
+    WHERE role != 'super_admin' AND status != 'blocked' AND COALESCE(verification_status, 'approved') != 'rejected'
+  `;
+  const params: unknown[] = [];
+  if (q) {
+    const term = `%${q}%`;
+    sql += ` AND (full_name LIKE ? OR nickname LIKE ? OR school_name LIKE ? OR bio LIKE ?)`;
+    params.push(term, term, term, term);
+  }
+  sql += ` ORDER BY is_verified DESC, id DESC LIMIT 200`;
+
+  const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  const followingIds = new Set<number>();
+  const likedAccountIds = new Set<number>();
+  if (viewerId > 0) {
+    const fRows = db
+      .prepare(`SELECT following_id FROM user_follows WHERE follower_id = ?`)
+      .all(viewerId) as { following_id: number }[];
+    fRows.forEach((r) => followingIds.add(Number(r.following_id)));
+
+    const lRows = db
+      .prepare(`SELECT target_user_id FROM user_account_likes WHERE liker_user_id = ?`)
+      .all(viewerId) as { target_user_id: number }[];
+    lRows.forEach((r) => likedAccountIds.add(Number(r.target_user_id)));
+  }
+
+  let online_count = 0;
+  let offline_count = 0;
+
+  const allStudents = rows.map((r) => {
+    const uid = Number(r.id);
+    const counts = getUserSocialCounts(uid);
+    const verified = Number(r.is_verified || 0) === 1;
+    const is_online = isUserOnlineNow(r.last_active_at);
+    if (is_online) online_count += 1;
+    else offline_count += 1;
+    const trending = verified || counts.posts_count >= 3 || counts.likes_received >= 5 || counts.followers_count >= 3;
+    return {
+      ...(r as Record<string, any>),
+      id: uid,
+      nickname: resolveMemberNickname(r.nickname, r.full_name),
+      bio: String(r.bio || ''),
+      is_verified: verified ? 1 : 0,
+      verification_status: String(r.verification_status || 'approved'),
+      is_online,
+      last_active_at: String(r.last_active_at || ''),
+      ...counts,
+      is_following: followingIds.has(uid),
+      liked_account_by_me: likedAccountIds.has(uid),
+      is_trending: trending,
+    };
+  });
+
+  // Sort online members first, then verified, then newest
+  allStudents.sort((a, b) => {
+    if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+    if (a.is_verified !== b.is_verified) return b.is_verified - a.is_verified;
+    return Number(b.id) - Number(a.id);
+  });
+
+  const students =
+    presence === 'online'
+      ? allStudents.filter((s) => s.is_online)
+      : presence === 'offline'
+      ? allStudents.filter((s) => !s.is_online)
+      : allStudents;
+
+  res.json({
+    students,
+    online_count,
+    offline_count,
+    total_count: allStudents.length,
+  });
+});
+
+apiRouter.post('/community/like-member/:userId', requireAuth, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.userId);
+  const likerId = req.user!.id;
+  if (!targetId) {
+    res.status(400).json({ error: 'Mtumiaji si sahihi.' });
+    return;
+  }
+  const target = db
+    .prepare(`SELECT id FROM users WHERE id = ? AND role != 'super_admin' AND status != 'blocked'`)
+    .get(targetId) as { id: number } | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Mtumiaji hajapatikana.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id FROM user_account_likes WHERE target_user_id = ? AND liker_user_id = ?`)
+    .get(targetId, likerId) as { id: number } | undefined;
+
+  let liked = false;
+  if (existing) {
+    db.prepare(`DELETE FROM user_account_likes WHERE id = ?`).run(existing.id);
+    liked = false;
+  } else {
+    db.prepare(`INSERT INTO user_account_likes (target_user_id, liker_user_id) VALUES (?, ?)`).run(targetId, likerId);
+    liked = true;
+  }
+
+  refreshAutoVerification(targetId);
+  const account_likes_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_account_likes WHERE target_user_id = ?`).get(targetId) as { c: number }
+  ).c;
+
+  res.json({ liked, account_likes_count });
+});
+
+apiRouter.get('/community/members/:userId/posts', optionalAuth, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.userId);
+  const viewerId = req.user?.id || 0;
+  const memberRow = db
+    .prepare(
+      `SELECT id, full_name, nickname, bio, avatar_url, education_level, school_name,
+              combination, role, is_verified, verification_status, last_active_at, created_at
+       FROM users
+       WHERE id = ? AND role != 'super_admin' AND status != 'blocked'`
+    )
+    .get(targetId) as Record<string, unknown> | undefined;
+
+  if (!memberRow) {
+    res.status(404).json({ error: 'Mwanachama hajapatikana.' });
+    return;
+  }
+
+  const counts = getUserSocialCounts(targetId);
+  const is_following =
+    viewerId > 0
+      ? Boolean(
+          db.prepare(`SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?`).get(viewerId, targetId)
+        )
+      : false;
+  const liked_account_by_me =
+    viewerId > 0
+      ? Boolean(
+          db
+            .prepare(`SELECT 1 FROM user_account_likes WHERE target_user_id = ? AND liker_user_id = ?`)
+            .get(targetId, viewerId)
+        )
+      : false;
+
+  const posts = buildPostListQuery(viewerId, { userId: targetId });
+  const teacherExams = db
+    .prepare(
+      `SELECT id, title_en, title_sw, subject_or_category, level, duration_minutes,
+              (SELECT COUNT(*) FROM questions q WHERE q.exam_id = examinations.id) AS question_count,
+              exam_type, exam_zone, year, is_premium, created_at
+       FROM examinations
+       WHERE teacher_id = ? AND status = 'published'
+       ORDER BY id DESC LIMIT 40`
+    )
+    .all(targetId);
+
+  res.json({
+    member: {
+      ...memberRow,
+      nickname: resolveMemberNickname(memberRow.nickname, memberRow.full_name),
+      bio: String(memberRow.bio || ''),
+      is_verified: Number(memberRow.is_verified || 0) === 1 ? 1 : 0,
+      is_online: isUserOnlineNow(memberRow.last_active_at),
+      ...counts,
+      is_following,
+      liked_account_by_me,
+    },
+    posts,
+    exams: teacherExams,
+  });
+});
+
+apiRouter.post('/community/follow/:userId', requireAuth, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.userId);
+  const followerId = req.user!.id;
+  if (!targetId || targetId === followerId) {
+    res.status(400).json({ error: 'Huwezi kujifuata mwenyewe.' });
+    return;
+  }
+  const target = db
+    .prepare(`SELECT id, role, status FROM users WHERE id = ? AND role != 'super_admin'`)
+    .get(targetId) as { id: number; role: string; status: string } | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Mtumiaji hajapatikana.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id FROM user_follows WHERE follower_id = ? AND following_id = ?`)
+    .get(followerId, targetId) as { id: number } | undefined;
+
+  let following = false;
+  if (existing) {
+    db.prepare(`DELETE FROM user_follows WHERE id = ?`).run(existing.id);
+    following = false;
+  } else {
+    db.prepare(`INSERT INTO user_follows (follower_id, following_id) VALUES (?, ?)`).run(followerId, targetId);
+    following = true;
+  }
+
+  refreshAutoVerification(targetId);
+  const followers_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_follows WHERE following_id = ?`).get(targetId) as { c: number }
+  ).c;
+
+  res.json({ following, followers_count });
+});
+
+apiRouter.get('/profile/followers', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const followingIds = new Set<number>(
+    (
+      db
+        .prepare(`SELECT following_id FROM user_follows WHERE follower_id = ?`)
+        .all(userId) as { following_id: number }[]
+    ).map((r) => Number(r.following_id))
+  );
+
+  const rawFollowers = db
+    .prepare(
+      `SELECT u.id, u.full_name, u.nickname, u.bio, u.avatar_url, u.school_name, u.education_level, u.is_verified, u.last_active_at, uf.created_at AS followed_at
+       FROM user_follows uf
+       JOIN users u ON u.id = uf.follower_id
+       WHERE uf.following_id = ? AND u.role != 'super_admin'
+       ORDER BY uf.id DESC`
+    )
+    .all(userId) as Record<string, unknown>[];
+
+  const rawFollowing = db
+    .prepare(
+      `SELECT u.id, u.full_name, u.nickname, u.bio, u.avatar_url, u.school_name, u.education_level, u.is_verified, u.last_active_at, uf.created_at AS followed_at
+       FROM user_follows uf
+       JOIN users u ON u.id = uf.following_id
+       WHERE uf.follower_id = ? AND u.role != 'super_admin'
+       ORDER BY uf.id DESC`
+    )
+    .all(userId) as Record<string, unknown>[];
+
+  const decorate = (r: Record<string, unknown>) => {
+    const uid = Number(r.id);
+    const counts = getUserSocialCounts(uid);
+    return {
+      ...r,
+      is_online: isUserOnlineNow(r.last_active_at),
+      is_following: followingIds.has(uid),
+      ...counts,
+    };
+  };
+
+  res.json({
+    followers: rawFollowers.map(decorate),
+    following: rawFollowing.map(decorate),
+  });
+});
+
+function buildPostListQuery(viewerId: number, opts: { type?: string; userId?: number; q?: string; trending?: boolean }) {
+  let sql = `
+    SELECT p.*,
+      u.full_name AS author_name,
+      u.nickname AS author_nickname,
+      u.avatar_url AS author_avatar,
+      u.is_verified AS author_verified,
+      u.role AS author_role,
+      u.school_name AS author_school,
+      (SELECT COUNT(*) FROM user_post_comments c WHERE c.post_id = p.id) AS comment_count
+    FROM user_posts p
+    JOIN users u ON u.id = p.user_id
+    WHERE u.status != 'blocked'
+  `;
+  const params: unknown[] = [];
+
+  if (opts.userId && opts.userId > 0) {
+    sql += ` AND p.user_id = ?`;
+    params.push(opts.userId);
+    if (viewerId !== opts.userId) {
+      sql += ` AND p.status = 'published'`;
+    }
+  } else {
+    sql += ` AND p.status = 'published'`;
+  }
+
+  if (opts.type && opts.type !== 'all') {
+    sql += ` AND p.post_type = ?`;
+    params.push(opts.type);
+  }
+
+  if (opts.q) {
+    const term = `%${opts.q}%`;
+    sql += ` AND (p.title LIKE ? OR p.body LIKE ? OR p.subject_or_school LIKE ? OR u.full_name LIKE ? OR u.nickname LIKE ?)`;
+    params.push(term, term, term, term, term);
+  }
+
+  if (opts.trending) {
+    sql += ` ORDER BY (p.likes_count + comment_count * 2) DESC, p.id DESC LIMIT 60`;
+  } else {
+    sql += ` ORDER BY p.id DESC LIMIT 80`;
+  }
+
+  const posts = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  const likedIds = new Set<number>();
+  if (viewerId > 0) {
+    const likedRows = db
+      .prepare(`SELECT post_id FROM user_post_likes WHERE user_id = ?`)
+      .all(viewerId) as { post_id: number }[];
+    likedRows.forEach((r) => likedIds.add(Number(r.post_id)));
+  }
+
+  const getComments = db.prepare(
+    `SELECT c.id, c.post_id, c.user_id, c.author_name, c.author_avatar, c.comment_text, c.created_at,
+            COALESCE(u.nickname, '') AS author_nickname, COALESCE(u.is_verified, 0) AS author_verified
+     FROM user_post_comments c
+     LEFT JOIN users u ON u.id = c.user_id
+     WHERE c.post_id = ?
+     ORDER BY c.id ASC
+     LIMIT 60`
+  );
+
+  return posts.map((p) => ({
+    ...p,
+    id: Number(p.id),
+    author_verified: Number(p.author_verified || 0) === 1,
+    liked_by_me: likedIds.has(Number(p.id)),
+    comments: getComments.all(Number(p.id)),
+  }));
+}
+
+apiRouter.get('/posts', optionalAuth, (req: AuthedRequest, res) => {
+  const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
+  const userId = Number(req.query.userId || 0);
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const trending = req.query.trending === '1' || req.query.trending === 'true';
+
+  const posts = buildPostListQuery(req.user?.id || 0, { type, userId, q, trending });
+  res.json({ posts });
+});
+
+apiRouter.post('/posts', requireAuth, (req: AuthedRequest, res) => {
+  const b = req.body || {};
+  const title = String(b.title || '').trim();
+  const body = String(b.body || '').trim();
+  const allowedTypes = new Set(['exam', 'book', 'school_update', 'result', 'tech_lesson', 'post']);
+  const postType = allowedTypes.has(String(b.post_type || '')) ? String(b.post_type) : 'post';
+
+  if (!title || !body) {
+    res.status(400).json({ error: 'Kichwa cha habari na maelezo vinahitajika.' });
+    return;
+  }
+
+  let imageUrl = '';
+  if (typeof b.image_base64 === 'string' && b.image_base64.trim()) {
+    const savedImg = saveBase64ImageToDir(UPLOAD_POSTS_DIR, b.image_base64, '/api/uploads/posts');
+    if (savedImg.error) {
+      res.status(400).json({ error: savedImg.error });
+      return;
+    }
+    imageUrl = savedImg.publicUrl;
+  }
+
+  let pdfUrl = '';
+  let pdfName = '';
+  if (typeof b.pdf_base64 === 'string' && b.pdf_base64.trim()) {
+    const rawName = String(b.pdf_name || 'document.pdf').trim();
+    const savedPdf = saveBase64PdfToDir(UPLOAD_POSTS_DIR, rawName, b.pdf_base64);
+    if (savedPdf.error) {
+      res.status(400).json({ error: savedPdf.error });
+      return;
+    }
+    pdfUrl = `/api/uploads/posts/${savedPdf.storedName}`;
+    pdfName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO user_posts (
+         user_id, post_type, title, body, subject_or_school, level,
+         image_url, pdf_url, pdf_name, status
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+    )
+    .run(
+      req.user!.id,
+      postType,
+      title.slice(0, 180),
+      body.slice(0, 6000),
+      String(b.subject_or_school || req.user!.school_name || '').trim().slice(0, 120),
+      String(b.level || req.user!.education_level || '').trim().slice(0, 60),
+      imageUrl,
+      pdfUrl,
+      pdfName
+    );
+
+  const postId = Number(info.lastInsertRowid);
+  refreshAutoVerification(req.user!.id);
+
+  const createdList = buildPostListQuery(req.user!.id, { userId: req.user!.id });
+  const post = createdList.find((item) => item.id === postId) || null;
+  const freshUser = db.prepare(`SELECT * FROM users WHERE id = ?`).get(req.user!.id) as Record<string, unknown>;
+
+  logActivity(req.user!.id, req.user!.email, 'USER_CREATED_POST', 'user_post', String(postId), `${postType}: ${title}`);
+  res.status(201).json({ post, user: safeUserRow(freshUser) });
+});
+
+apiRouter.patch('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const existing = db.prepare(`SELECT * FROM user_posts WHERE id = ?`).get(postId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Posti haijapatikana.' });
+    return;
+  }
+  if (existing.user_id !== req.user!.id && !isAdminRole(req.user!.role)) {
+    res.status(403).json({ error: 'Unaweza kuhariri posti zako mwenyewe tu.' });
+    return;
+  }
+
+  const b = req.body || {};
+  const allowedTypes = new Set(['exam', 'book', 'school_update', 'result', 'tech_lesson', 'post']);
+  const nextType = b.post_type && allowedTypes.has(String(b.post_type)) ? String(b.post_type) : null;
+
+  db.prepare(
+    `UPDATE user_posts SET
+       title = COALESCE(?, title),
+       body = COALESCE(?, body),
+       post_type = COALESCE(?, post_type),
+       subject_or_school = COALESCE(?, subject_or_school),
+       level = COALESCE(?, level),
+       updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(
+    b.title !== undefined ? String(b.title).trim().slice(0, 180) : null,
+    b.body !== undefined ? String(b.body).trim().slice(0, 6000) : null,
+    nextType,
+    b.subject_or_school !== undefined ? String(b.subject_or_school).trim().slice(0, 120) : null,
+    b.level !== undefined ? String(b.level).trim().slice(0, 60) : null,
+    postId
+  );
+
+  const posts = buildPostListQuery(req.user!.id, { userId: existing.user_id });
+  const updated = posts.find((item) => item.id === postId) || null;
+  res.json({ post: updated });
+});
+
+apiRouter.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const existing = db.prepare(`SELECT * FROM user_posts WHERE id = ?`).get(postId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Posti haijapatikana.' });
+    return;
+  }
+  if (existing.user_id !== req.user!.id && !isAdminRole(req.user!.role)) {
+    res.status(403).json({ error: 'Unaweza kufuta posti zako mwenyewe tu.' });
+    return;
+  }
+
+  db.prepare(`DELETE FROM user_posts WHERE id = ?`).run(postId);
+  const freshUser = db.prepare(`SELECT * FROM users WHERE id = ?`).get(req.user!.id) as Record<string, unknown>;
+  res.json({ ok: true, user: safeUserRow(freshUser) });
+});
+
+apiRouter.post('/posts/:id/like', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const post = db.prepare(`SELECT id, user_id FROM user_posts WHERE id = ?`).get(postId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Posti haijapatikana.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id FROM user_post_likes WHERE post_id = ? AND user_id = ?`)
+    .get(postId, req.user!.id) as { id: number } | undefined;
+
+  let liked = false;
+  if (existing) {
+    db.prepare(`DELETE FROM user_post_likes WHERE id = ?`).run(existing.id);
+    liked = false;
+  } else {
+    db.prepare(`INSERT INTO user_post_likes (post_id, user_id) VALUES (?, ?)`).run(postId, req.user!.id);
+    liked = true;
+  }
+
+  const likes_count = (
+    db.prepare(`SELECT COUNT(*) as c FROM user_post_likes WHERE post_id = ?`).get(postId) as { c: number }
+  ).c;
+  db.prepare(`UPDATE user_posts SET likes_count = ? WHERE id = ?`).run(likes_count, postId);
+  refreshAutoVerification(post.user_id);
+
+  res.json({ liked, likes_count });
+});
+
+apiRouter.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const post = db.prepare(`SELECT id FROM user_posts WHERE id = ?`).get(postId) as { id: number } | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Posti haijapatikana.' });
+    return;
+  }
+  const commentText = String(req.body?.comment_text || '').trim();
+  if (!commentText) {
+    res.status(400).json({ error: 'Andika maoni yako kwanza.' });
+    return;
+  }
+
+  db.prepare(
+    `INSERT INTO user_post_comments (post_id, user_id, author_name, author_avatar, comment_text)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(postId, req.user!.id, req.user!.full_name, req.user!.avatar_url || '', commentText.slice(0, 600));
+
+  const comments = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.user_id, c.author_name, c.author_avatar, c.comment_text, c.created_at,
+              COALESCE(u.nickname, '') AS author_nickname, COALESCE(u.is_verified, 0) AS author_verified
+       FROM user_post_comments c
+       LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.post_id = ?
+       ORDER BY c.id ASC
+       LIMIT 60`
+    )
+    .all(postId);
+
+  res.status(201).json({ comments });
+});
+
 apiRouter.post('/contact', (req, res) => {
   const { name, email, subject, message } = req.body || {};
   if (!name || !email || !subject || !message) {
@@ -2439,6 +3233,13 @@ apiRouter.get('/elara/coins', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
+apiRouter.post('/elara/trial/tick', requireAuth, (req: AuthedRequest, res) => {
+  const rawSeconds = Number(req.body?.seconds || 5);
+  const delta = Math.max(1, Math.min(60, Math.round(rawSeconds)));
+  const status = consumeVoiceSeconds(req.user!.id, delta);
+  res.json({ status });
+});
+
 apiRouter.post('/elara/coins/buy', requireAuth, (req: AuthedRequest, res) => {
   const { package_id, provider, phone } = req.body || {};
   const pkg = COIN_PACKAGES.find((p) => p.id === String(package_id || ''));
@@ -2447,28 +3248,53 @@ apiRouter.post('/elara/coins/buy', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
+  const rawPhone = String(phone || '').trim();
+  const phoneDigits = rawPhone.replace(/\D/g, '');
+  if (phoneDigits.length < 9) {
+    res.status(400).json({ error: 'Tafadhali weka namba sahihi ya simu ili kuthibitisha malipo.' });
+    return;
+  }
+
   const userId = req.user!.id;
   const current = getUserCoinStatus(userId);
   let nextUnlimitedUntil = current.ai_unlimited_until || '';
-  let nextSeconds = current.ai_voice_seconds;
-  let nextCoins = current.ai_coins;
+  let nextExpiresAt = current.ai_package_expires_at || '';
+  let nextCoins = pkg.coins;
+  let nextVoiceSeconds = 0;
+  let nextLifetime = 0;
+  let nextLabel = pkg.name_sw;
 
-  if (pkg.unlimited_days > 0) {
-    const baseMs =
-      nextUnlimitedUntil && Date.parse(nextUnlimitedUntil) > Date.now()
-        ? Date.parse(nextUnlimitedUntil)
-        : Date.now();
-    nextUnlimitedUntil = new Date(baseMs + pkg.unlimited_days * 24 * 60 * 60 * 1000).toISOString();
-    nextCoins = Math.max(999, nextCoins + pkg.coins);
-    nextSeconds = Math.max(nextSeconds, 86400);
+  if (pkg.is_lifetime) {
+    nextLifetime = 1;
+    nextUnlimitedUntil = '9999-12-31T23:59:59.000Z';
+    nextExpiresAt = '9999-12-31T23:59:59.000Z';
+    nextCoins = 999999;
+    nextVoiceSeconds = 999999999;
+    nextLabel = 'Unlimited Lifetime';
   } else {
-    nextSeconds = current.ai_voice_seconds + pkg.seconds;
-    nextCoins = Math.ceil(nextSeconds / 60);
+    const baseMs =
+      current.mode === 'package' &&
+      current.ai_package_expires_at &&
+      Date.parse(current.ai_package_expires_at) > Date.now()
+        ? Date.parse(current.ai_package_expires_at)
+        : Date.now();
+    nextExpiresAt = new Date(baseMs + pkg.seconds * 1000).toISOString();
+    nextUnlimitedUntil = nextExpiresAt;
+    nextCoins = current.mode === 'package' ? Number(current.ai_coins || 0) + pkg.coins : pkg.coins;
+    nextVoiceSeconds = Math.ceil((Date.parse(nextExpiresAt) - Date.now()) / 1000);
+    nextLifetime = 0;
   }
 
   db.prepare(
-    `UPDATE users SET ai_coins = ?, ai_voice_seconds = ?, ai_unlimited_until = ? WHERE id = ?`
-  ).run(nextCoins, nextSeconds, nextUnlimitedUntil, userId);
+    `UPDATE users SET
+       ai_coins = ?,
+       ai_voice_seconds = ?,
+       ai_unlimited_until = ?,
+       ai_package_expires_at = ?,
+       ai_package_label = ?,
+       ai_lifetime = ?
+     WHERE id = ?`
+  ).run(nextCoins, nextVoiceSeconds, nextUnlimitedUntil, nextExpiresAt, nextLabel, nextLifetime, userId);
 
   db.prepare(
     `INSERT INTO coin_transactions (user_id, package_id, package_name, coins_added, seconds_added, amount_tzs, provider, phone)
@@ -2478,14 +3304,22 @@ apiRouter.post('/elara/coins/buy', requireAuth, (req: AuthedRequest, res) => {
     pkg.id,
     pkg.name_sw,
     pkg.coins,
-    pkg.seconds,
+    pkg.seconds || (pkg.is_lifetime ? 999999999 : 0),
     pkg.price_tzs,
-    String(provider || 'M-Pesa').slice(0, 40),
-    String(phone || req.user!.phone || '').slice(0, 30)
+    String(provider || 'Mobile Money').slice(0, 40),
+    rawPhone.slice(0, 30)
   );
 
-  logActivity(userId, req.user!.email, 'BOUGHT_AI_COINS', 'coins', pkg.id, `${pkg.name_en} (+${pkg.coins} coins)`);
+  logActivity(
+    userId,
+    req.user!.email,
+    'BOUGHT_AI_COINS',
+    'coins',
+    pkg.id,
+    `${pkg.name_sw} · TZS ${pkg.price_tzs} · ${rawPhone}`
+  );
   const status = getUserCoinStatus(userId);
+  const freshUser = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId) as Record<string, unknown>;
   const transactions = db
     .prepare(`SELECT * FROM coin_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`)
     .all(userId);
@@ -2494,6 +3328,7 @@ apiRouter.post('/elara/coins/buy', requireAuth, (req: AuthedRequest, res) => {
     success: true,
     package: pkg,
     status,
+    user: safeUserRow(freshUser),
     transactions,
   });
 });
@@ -2751,7 +3586,17 @@ apiRouter.patch('/elara/profile', requireAuth, async (req: AuthedRequest, res) =
 
 apiRouter.post('/elara/chat', requireAuth, async (req: AuthedRequest, res) => {
   try {
-    const { message, mode, language, history, topic } = req.body || {};
+    const coinStatus = getUserCoinStatus(req.user!.id);
+    if (!coinStatus.has_voice_access) {
+      res.status(402).json({
+        error: 'Muda wako wa majaribio (Dk 30) umeisha! Chagua kifurushi cha Coin na uweke namba yako ya malipo ili kuendelea.',
+        code: 'OUT_OF_COINS',
+        coinStatus,
+      });
+      return;
+    }
+
+    const { message, mode, language, history, topic, listeningStyle } = req.body || {};
     if (!message || typeof message !== 'string') {
       res.status(400).json({ error: 'Message is required.' });
       return;
@@ -2771,12 +3616,44 @@ apiRouter.post('/elara/chat', requireAuth, async (req: AuthedRequest, res) => {
       history: Array.isArray(history) ? history : [],
       userId: req.user!.id,
       topic: cleanTopic,
+      listeningStyle: listeningStyle === 'listener' ? 'listener' : 'interactive',
     });
 
     res.json(result);
   } catch (err: any) {
     const status = err?.message?.includes('GEMINI_API_KEY') ? 503 : 500;
     res.status(status).json({ error: err?.message || 'Elara failed to respond.' });
+  }
+});
+
+apiRouter.post('/elara/speak', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const coinStatus = getUserCoinStatus(req.user!.id);
+    if (!coinStatus.has_voice_access) {
+      res.status(402).json({
+        error: 'Muda wako wa majaribio (Dk 30) umeisha! Chagua kifurushi cha Coin na uweke namba yako ya malipo ili kuendelea.',
+        code: 'OUT_OF_COINS',
+        coinStatus,
+      });
+      return;
+    }
+
+    const { text, voiceName, language } = req.body || {};
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      res.status(400).json({ error: 'Text is required for speech output.' });
+      return;
+    }
+
+    const audioRes = await synthesizeElaraSpeech({
+      text: text.trim(),
+      voiceName: typeof voiceName === 'string' ? voiceName : 'Zephyr',
+      language: language === 'sw' ? 'sw' : 'en',
+    });
+
+    res.json(audioRes);
+  } catch (err: any) {
+    const status = err?.message?.includes('GEMINI_API_KEY') ? 503 : 500;
+    res.status(status).json({ error: err?.message || 'Unable to synthesize Elara speech.' });
   }
 });
 
@@ -3127,8 +4004,8 @@ apiRouter.post('/teacher/schools/:id/exams', requireTeacherOrAdmin, (req: Authed
     .prepare(
       `INSERT INTO examinations (
          title_en, title_sw, exam_type, subject_or_category, level, exam_zone,
-         duration_minutes, pass_score, pdf_file_size, year, school_id, pdf_file_path, pdf_file_name, status
-       ) VALUES (?, ?, 'past_paper', ?, ?, ?, ?, 50, ?, ?, ?, ?, ?, 'published')`
+         duration_minutes, pass_score, pdf_file_size, year, school_id, teacher_id, pdf_file_path, pdf_file_name, status
+       ) VALUES (?, ?, 'past_paper', ?, ?, ?, ?, 50, ?, ?, ?, ?, ?, ?, 'published')`
     )
     .run(
       String(title_en || title_sw).trim(),
@@ -3140,6 +4017,7 @@ apiRouter.post('/teacher/schools/:id/exams', requireTeacherOrAdmin, (req: Authed
       fileSizeLabel,
       Number(year || 2026),
       schoolId,
+      req.user!.id,
       storedName,
       String(pdf_file_name || (storedName ? 'exam.pdf' : ''))
     );
@@ -3343,41 +4221,132 @@ apiRouter.get('/admin/dashboard', requireAdminPortal(), (_req, res) => {
     ).c,
     totalCertificates: (db.prepare(`SELECT COUNT(*) as c FROM certificates`).get() as { c: number }).c,
     totalVisitors: (db.prepare(`SELECT COUNT(*) as c FROM page_visits`).get() as { c: number }).c,
+    totalUserPosts: (db.prepare(`SELECT COUNT(*) as c FROM user_posts`).get() as { c: number }).c,
+    verifiedUsers: (
+      db.prepare(`SELECT COUNT(*) as c FROM users WHERE is_verified = 1 AND role != 'super_admin'`).get() as { c: number }
+    ).c,
+    totalStudyNotes: (db.prepare(`SELECT COUNT(*) as c FROM study_notes`).get() as { c: number }).c,
+    totalSchools: (db.prepare(`SELECT COUNT(*) as c FROM schools`).get() as { c: number }).c,
+    totalVideos: (db.prepare(`SELECT COUNT(*) as c FROM study_videos`).get() as { c: number }).c,
+    pendingContactMessages: (
+      db.prepare(`SELECT COUNT(*) as c FROM contact_messages WHERE status = 'new'`).get() as { c: number }
+    ).c,
+    totalCoinTransactions: (
+      db.prepare(`SELECT COUNT(*) as c FROM coin_transactions`).get() as { c: number }
+    ).c,
+    totalCoinRevenueTzs: Number(
+      (db.prepare(`SELECT COALESCE(SUM(amount_tzs), 0) as s FROM coin_transactions`).get() as { s: number }).s || 0
+    ),
   };
 
   const recentRegistrations = db
-    .prepare(`SELECT id, full_name, email, role, status, created_at FROM users ORDER BY created_at DESC LIMIT 8`)
+    .prepare(
+      `SELECT id, full_name, nickname, phone, email, role, status, is_verified, verification_status, created_at
+       FROM users WHERE role != 'super_admin' ORDER BY created_at DESC LIMIT 12`
+    )
+    .all();
+
+  const recentLogins = db
+    .prepare(
+      `SELECT id, full_name, nickname, phone, email, role, status, is_verified, last_login_at
+       FROM users WHERE last_login_at IS NOT NULL AND role != 'super_admin'
+       ORDER BY last_login_at DESC LIMIT 25`
+    )
     .all();
 
   const recentActivities = db
-    .prepare(`SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 12`)
+    .prepare(`SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 20`)
     .all();
 
   const categoryBreakdown = db
     .prepare(`SELECT category, COUNT(*) as count FROM courses GROUP BY category`)
     .all();
 
-  res.json({ stats, recentRegistrations, recentActivities, categoryBreakdown });
+  const recentCoinPayments = db
+    .prepare(
+      `SELECT ct.*, u.full_name, u.email
+       FROM coin_transactions ct
+       LEFT JOIN users u ON u.id = ct.user_id
+       ORDER BY ct.id DESC LIMIT 20`
+    )
+    .all();
+
+  res.json({ stats, recentRegistrations, recentLogins, recentActivities, categoryBreakdown, recentCoinPayments });
+});
+
+apiRouter.get('/admin/coin-transactions', requireAdminPortal(), (_req, res) => {
+  const transactions = db
+    .prepare(
+      `SELECT ct.*, u.full_name, u.email, u.ai_coins, u.ai_package_expires_at, u.ai_package_label, u.ai_lifetime
+       FROM coin_transactions ct
+       LEFT JOIN users u ON u.id = ct.user_id
+       ORDER BY ct.id DESC LIMIT 200`
+    )
+    .all();
+  const totalRevenueTzs = Number(
+    (db.prepare(`SELECT COALESCE(SUM(amount_tzs), 0) as s FROM coin_transactions`).get() as { s: number }).s || 0
+  );
+  res.json({ transactions, totalRevenueTzs, packages: COIN_PACKAGES });
+});
+
+apiRouter.get('/admin/storage', requireAdminPortal(), (_req, res) => {
+  const inspectDir = (dirPath: string) => {
+    try {
+      const files = fs.readdirSync(dirPath);
+      let bytes = 0;
+      for (const f of files) {
+        try {
+          bytes += fs.statSync(path.join(dirPath, f)).size;
+        } catch {
+          // ignore
+        }
+      }
+      return { files: files.length, bytes };
+    } catch {
+      return { files: 0, bytes: 0 };
+    }
+  };
+  const dbPathResolved = process.env.DATABASE_PATH
+    ? path.resolve(process.env.DATABASE_PATH)
+    : path.resolve(process.cwd(), 'smartothro.db');
+  let dbBytes = 0;
+  try {
+    dbBytes = fs.statSync(dbPathResolved).size;
+  } catch {
+    dbBytes = 0;
+  }
+  res.json({
+    databaseBytes: dbBytes,
+    folders: {
+      books: inspectDir(UPLOAD_BOOKS_DIR),
+      exams: inspectDir(UPLOAD_EXAMS_DIR),
+      posts: inspectDir(UPLOAD_POSTS_DIR),
+      schools: inspectDir(UPLOAD_SCHOOLS_DIR),
+    },
+  });
 });
 
 // Users Management
 apiRouter.get(
   '/admin/users',
   requireAdminPortal(['admin', 'academic_manager']),
-  (req, res) => {
+  (req: AuthedRequest, res) => {
     const role = typeof req.query.role === 'string' ? req.query.role.trim() : '';
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
 
     let sql = `SELECT * FROM users WHERE 1=1`;
     const params: unknown[] = [];
+    if (req.user?.role !== 'super_admin') {
+      sql += ` AND role != 'super_admin'`;
+    }
     if (role && role !== 'all') {
       sql += ` AND role = ?`;
       params.push(role);
     }
     if (q) {
-      sql += ` AND (full_name LIKE ? OR email LIKE ? OR phone LIKE ?)`;
+      sql += ` AND (full_name LIKE ? OR nickname LIKE ? OR email LIKE ? OR phone LIKE ?)`;
       const term = `%${q}%`;
-      params.push(term, term, term);
+      params.push(term, term, term, term);
     }
     sql += ` ORDER BY created_at DESC`;
 
@@ -3387,7 +4356,7 @@ apiRouter.get(
 );
 
 apiRouter.post('/admin/users', requireAdminPortal(['admin']), (req: AuthedRequest, res) => {
-  const { full_name, email, phone, password, role } = req.body || {};
+  const { full_name, email, phone, password, role, nickname } = req.body || {};
   if (!full_name || !email || !password) {
     res.status(400).json({ error: 'Name, email, and password are required.' });
     return;
@@ -3406,11 +4375,12 @@ apiRouter.post('/admin/users', requireAdminPortal(['admin']), (req: AuthedReques
   const hash = hashPassword(String(password));
   const info = db
     .prepare(
-      `INSERT INTO users (full_name, email, phone, password_hash, role, status, teacher_approved)
-       VALUES (?, ?, ?, ?, ?, 'active', ?)`
+      `INSERT INTO users (full_name, nickname, email, phone, password_hash, role, status, teacher_approved)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`
     )
     .run(
       String(full_name).trim(),
+      String(nickname || '').trim(),
       cleanEmail,
       String(phone || ''),
       hash,
@@ -3424,7 +4394,26 @@ apiRouter.post('/admin/users', requireAdminPortal(['admin']), (req: AuthedReques
 
 apiRouter.patch('/admin/users/:id', requireAdminPortal(['admin', 'academic_manager']), (req: AuthedRequest, res) => {
   const targetId = Number(req.params.id);
-  const { status, role, teacher_approved, full_name, phone, assigned_permissions } = req.body || {};
+  const {
+    status,
+    role,
+    teacher_approved,
+    full_name,
+    nickname,
+    phone,
+    email,
+    school_name,
+    education_level,
+    assigned_permissions,
+    is_verified,
+    verification_status,
+    is_premium,
+    ai_coins,
+    ai_voice_seconds,
+    ai_lifetime,
+    grant_package_id,
+    new_password,
+  } = req.body || {};
 
   const target = db.prepare(`SELECT * FROM users WHERE id = ?`).get(targetId) as
     | { id: number; role: string; email: string }
@@ -3438,22 +4427,95 @@ apiRouter.patch('/admin/users/:id', requireAdminPortal(['admin', 'academic_manag
     return;
   }
 
+  let pkgCoins: number | null = ai_coins !== undefined ? Number(ai_coins) : null;
+  let pkgSeconds: number | null = ai_voice_seconds !== undefined ? Number(ai_voice_seconds) : null;
+  let pkgExpires: string | null = null;
+  let pkgUnlimited: string | null = null;
+  let pkgLabel: string | null = null;
+  let pkgLifetime: number | null = ai_lifetime !== undefined ? (Number(ai_lifetime) ? 1 : 0) : null;
+
+  if (grant_package_id) {
+    const pkg = COIN_PACKAGES.find((p) => p.id === String(grant_package_id));
+    if (pkg) {
+      if (pkg.is_lifetime) {
+        pkgLifetime = 1;
+        pkgUnlimited = '9999-12-31T23:59:59.000Z';
+        pkgExpires = '9999-12-31T23:59:59.000Z';
+        pkgCoins = 999999;
+        pkgSeconds = 999999999;
+        pkgLabel = 'Unlimited Lifetime (Admin Grant)';
+      } else {
+        const exp = new Date(Date.now() + pkg.seconds * 1000).toISOString();
+        pkgLifetime = 0;
+        pkgUnlimited = exp;
+        pkgExpires = exp;
+        pkgCoins = pkg.coins;
+        pkgSeconds = pkg.seconds;
+        pkgLabel = `${pkg.name_sw} (Admin)`;
+      }
+    }
+  } else if (pkgLifetime === 1) {
+    pkgUnlimited = '9999-12-31T23:59:59.000Z';
+    pkgExpires = '9999-12-31T23:59:59.000Z';
+    pkgCoins = 999999;
+    pkgSeconds = 999999999;
+    pkgLabel = 'Unlimited Lifetime';
+  } else if (pkgLifetime === 0) {
+    pkgUnlimited = '';
+    pkgExpires = '';
+    pkgLabel = pkgCoins && pkgCoins > 0 ? 'Admin Adjusted' : '';
+    if (pkgSeconds === null && pkgCoins !== null) {
+      pkgSeconds = Math.max(0, Math.round(pkgCoins * 60));
+    }
+  }
+
+  const nextPasswordHash =
+    typeof new_password === 'string' && new_password.trim().length >= 6 ? hashPassword(new_password.trim()) : null;
+
   db.prepare(
     `UPDATE users SET
        status = COALESCE(?, status),
        role = COALESCE(?, role),
        teacher_approved = COALESCE(?, teacher_approved),
        full_name = COALESCE(?, full_name),
+       nickname = COALESCE(?, nickname),
        phone = COALESCE(?, phone),
-       assigned_permissions = COALESCE(?, assigned_permissions)
+       email = COALESCE(?, email),
+       school_name = COALESCE(?, school_name),
+       education_level = COALESCE(?, education_level),
+       assigned_permissions = COALESCE(?, assigned_permissions),
+       is_verified = COALESCE(?, is_verified),
+       verification_status = COALESCE(?, verification_status),
+       is_premium = COALESCE(?, is_premium),
+       ai_coins = COALESCE(?, ai_coins),
+       ai_voice_seconds = COALESCE(?, ai_voice_seconds),
+       ai_unlimited_until = COALESCE(?, ai_unlimited_until),
+       ai_package_expires_at = COALESCE(?, ai_package_expires_at),
+       ai_package_label = COALESCE(?, ai_package_label),
+       ai_lifetime = COALESCE(?, ai_lifetime),
+       password_hash = COALESCE(?, password_hash)
      WHERE id = ?`
   ).run(
     status || null,
     role || null,
     teacher_approved !== undefined ? Number(teacher_approved) : null,
-    full_name || null,
-    phone !== undefined ? phone : null,
+    full_name !== undefined && String(full_name).trim() ? String(full_name).trim() : null,
+    nickname !== undefined ? String(nickname).trim().slice(0, 40) : null,
+    phone !== undefined ? String(phone).trim() : null,
+    email !== undefined && String(email).trim() ? String(email).trim().toLowerCase() : null,
+    school_name !== undefined ? String(school_name).trim() : null,
+    education_level !== undefined ? String(education_level).trim() : null,
     Array.isArray(assigned_permissions) ? JSON.stringify(assigned_permissions) : null,
+    is_verified !== undefined ? (Number(is_verified) ? 1 : 0) : null,
+    verification_status !== undefined ? String(verification_status) : null,
+    is_premium !== undefined ? (Number(is_premium) ? 1 : 0) : null,
+    pkgCoins,
+    pkgSeconds,
+    pkgUnlimited,
+    pkgExpires,
+    pkgLabel,
+    pkgLifetime,
+    nextPasswordHash,
     targetId
   );
 
@@ -3464,7 +4526,7 @@ apiRouter.patch('/admin/users/:id', requireAdminPortal(['admin', 'academic_manag
     'ADMIN_UPDATED_USER',
     'user',
     String(targetId),
-    JSON.stringify({ status, role, teacher_approved })
+    JSON.stringify({ status, role, teacher_approved, is_verified, verification_status, grant_package_id })
   );
   res.json({ user: safeUserRow(updated) });
 });
@@ -3552,9 +4614,59 @@ apiRouter.get('/admin/content/:type', requireAdminPortal(['admin', 'content_mana
     case 'study_notes':
       res.json({ items: db.prepare(`SELECT * FROM study_notes ORDER BY id DESC`).all() });
       break;
+    case 'schools':
+      res.json({
+        items: db
+          .prepare(
+            `SELECT s.*, (SELECT COUNT(*) FROM school_updates su WHERE su.school_id = s.id) AS updates_count
+             FROM schools s ORDER BY s.id DESC`
+          )
+          .all(),
+      });
+      break;
+    case 'user_posts':
+      res.json({
+        items: db
+          .prepare(
+            `SELECT p.*, u.full_name AS author_name, u.nickname AS author_nickname, u.is_verified AS author_verified,
+                    (SELECT COUNT(*) FROM user_post_comments c WHERE c.post_id = p.id) AS comment_count
+             FROM user_posts p
+             LEFT JOIN users u ON u.id = p.user_id
+             ORDER BY p.id DESC`
+          )
+          .all(),
+      });
+      break;
+    case 'games':
+      res.json({ items: db.prepare(`SELECT * FROM it_games ORDER BY id DESC`).all() });
+      break;
+    case 'movies':
+      res.json({ items: db.prepare(`SELECT * FROM it_movies ORDER BY id DESC`).all() });
+      break;
+    case 'channels':
+      res.json({ items: db.prepare(`SELECT * FROM it_channels ORDER BY id DESC`).all() });
+      break;
+    case 'radios':
+      res.json({ items: db.prepare(`SELECT * FROM it_radios ORDER BY id DESC`).all() });
+      break;
     default:
       res.status(400).json({ error: 'Unsupported content type.' });
   }
+});
+
+apiRouter.post('/admin/upload-image', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
+  const imageBase64 = String(req.body?.image_base64 || '').trim();
+  if (!imageBase64) {
+    res.status(400).json({ error: 'Image payload is required.' });
+    return;
+  }
+  const saved = saveBase64ImageToDir(UPLOAD_SCHOOLS_DIR, imageBase64, '/api/uploads/schools');
+  if (saved.error) {
+    res.status(400).json({ error: saved.error });
+    return;
+  }
+  logActivity(req.user!.id, req.user!.email, 'ADMIN_UPLOADED_IMAGE', 'media', saved.publicUrl, 'Uploaded admin image');
+  res.status(201).json({ publicUrl: saved.publicUrl });
 });
 
 apiRouter.post('/admin/books/upload', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
@@ -3876,7 +4988,310 @@ apiRouter.post('/admin/content/:type', requireAdminPortal(['admin', 'content_man
     return;
   }
 
+  if (type === 'games') {
+    const title = String(b.title || '').trim();
+    const downloadUrl = String(b.download_url || '').trim();
+    const validDownload = /^https?:\/\//i.test(downloadUrl) || downloadUrl.startsWith('/');
+    if (!title || !validDownload) {
+      res.status(400).json({ error: 'Game title and valid http(s) download link are required.' });
+      return;
+    }
+    const rawImg = String(b.image_url || '').trim();
+    const safeImg =
+      /^https?:\/\//i.test(rawImg) || rawImg.startsWith('/')
+        ? rawImg
+        : '/src/assets/images/it_gamez_zone_arcade_1797415678982.jpg';
+
+    const info = db
+      .prepare(
+        `INSERT INTO it_games (title, bio, platform, file_size, image_url, download_url, created_by, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'published')`
+      )
+      .run(
+        title.slice(0, 140),
+        String(b.bio || '').trim().slice(0, 2000),
+        String(b.platform || 'Android APK').trim().slice(0, 60),
+        String(b.file_size || '65 MB').trim().slice(0, 40),
+        safeImg.slice(0, 500),
+        downloadUrl.slice(0, 800),
+        req.user!.id
+      );
+    const created = db.prepare(`SELECT * FROM it_games WHERE id = ?`).get(Number(info.lastInsertRowid));
+    logActivity(req.user!.id, req.user!.email, 'ADMIN_ADDED_GAME', 'games', String(info.lastInsertRowid), title);
+    res.status(201).json({ id: info.lastInsertRowid, game: created });
+    return;
+  }
+
+  if (type === 'movies') {
+    const title = String(b.title || '').trim();
+    const streamUrl = String(b.stream_url || '').trim();
+    const downloadUrl = String(b.download_url || '').trim();
+    const rawMode = String(b.action_mode || 'both').toLowerCase();
+    const actionMode = rawMode === 'watch' || rawMode === 'download' ? rawMode : 'both';
+    const accessTier = String(b.access_tier || 'free').toLowerCase() === 'premium' ? 'premium' : 'free';
+    const validStream = !streamUrl || /^https?:\/\//i.test(streamUrl) || streamUrl.startsWith('/');
+    const validDownload = !downloadUrl || /^https?:\/\//i.test(downloadUrl) || downloadUrl.startsWith('/');
+    if (!title || !validStream || !validDownload || (!streamUrl && !downloadUrl)) {
+      res.status(400).json({ error: 'Movie title and at least one valid stream or download URL are required.' });
+      return;
+    }
+    const rawImg = String(b.image_url || '').trim();
+    const safeImg =
+      /^https?:\/\//i.test(rawImg) || rawImg.startsWith('/')
+        ? rawImg
+        : '/src/assets/images/it_movies_cinema_hub_1797415679399.jpg';
+    const refUrl = streamUrl || downloadUrl;
+    const rawType = String(b.stream_type || '').toLowerCase();
+    const detectedType =
+      rawType || (refUrl.toLowerCase().includes('.mpd') ? 'mpd' : refUrl.toLowerCase().includes('.m3u') ? 'm3u8' : 'mp4');
+
+    const info = db
+      .prepare(
+        `INSERT INTO it_movies (title, genre, year, duration, rating, synopsis_sw, synopsis_en, image_url, stream_url, download_url, stream_type, action_mode, access_tier, is_featured, created_by, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+      )
+      .run(
+        title.slice(0, 140),
+        String(b.genre || 'Tech & Sci-Fi').trim().slice(0, 60),
+        Number(b.year) || 2026,
+        String(b.duration || '1h 45m').trim().slice(0, 40),
+        String(b.rating || '4.8').trim().slice(0, 16),
+        String(b.synopsis_sw || b.synopsis_en || '').trim().slice(0, 2000),
+        String(b.synopsis_en || b.synopsis_sw || '').trim().slice(0, 2000),
+        safeImg.slice(0, 500),
+        streamUrl.slice(0, 800),
+        (downloadUrl || (actionMode !== 'watch' ? streamUrl : '')).slice(0, 800),
+        detectedType.slice(0, 20),
+        actionMode,
+        accessTier,
+        b.is_featured ? 1 : 0,
+        req.user!.id
+      );
+    const created = db.prepare(`SELECT * FROM it_movies WHERE id = ?`).get(Number(info.lastInsertRowid));
+    logActivity(req.user!.id, req.user!.email, 'ADMIN_ADDED_MOVIE', 'movies', String(info.lastInsertRowid), title);
+    res.status(201).json({ id: info.lastInsertRowid, movie: created });
+    return;
+  }
+
+  if (type === 'channels') {
+    const name = String(b.name || b.title || '').trim();
+    const streamUrl = String(b.stream_url || '').trim();
+    const validStream = /^https?:\/\//i.test(streamUrl) || streamUrl.startsWith('/');
+    if (!name || !validStream) {
+      res.status(400).json({ error: 'Channel name and valid http(s) stream link (.mpd/.m3u/.m3u8/.mp4) are required.' });
+      return;
+    }
+    const rawImg = String(b.image_url || '').trim();
+    const safeImg =
+      /^https?:\/\//i.test(rawImg) || rawImg.startsWith('/')
+        ? rawImg
+        : '/src/assets/images/it_channel_tv_studio_1797415678328.jpg';
+    const rawType = String(b.stream_type || '').toLowerCase();
+    const lowerUrl = streamUrl.toLowerCase();
+    const detectedType =
+      rawType || (lowerUrl.includes('.mpd') ? 'mpd' : lowerUrl.includes('.m3u') ? 'm3u8' : 'mp4');
+
+    const accessTier = String(b.access_tier || 'free').toLowerCase() === 'premium' ? 'premium' : 'free';
+
+    const info = db
+      .prepare(
+        `INSERT INTO it_channels (name, category, program, schedule, quality, access_tier, stream_url, stream_type, image_url, created_by, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+      )
+      .run(
+        name.slice(0, 140),
+        String(b.category || 'Tanzania').trim().slice(0, 60),
+        String(b.program || 'Live TV Stream').trim().slice(0, 250),
+        String(b.schedule || 'Live 24/7').trim().slice(0, 80),
+        String(b.quality || '1080p HD').trim().slice(0, 40),
+        accessTier,
+        streamUrl.slice(0, 800),
+        detectedType.slice(0, 20),
+        safeImg.slice(0, 500),
+        req.user!.id
+      );
+    const created = db.prepare(`SELECT * FROM it_channels WHERE id = ?`).get(Number(info.lastInsertRowid));
+    logActivity(req.user!.id, req.user!.email, 'ADMIN_ADDED_CHANNEL', 'channels', String(info.lastInsertRowid), name);
+    res.status(201).json({ id: info.lastInsertRowid, channel: created });
+    return;
+  }
+
+  if (type === 'radios') {
+    const name = String(b.name || b.title || '').trim();
+    const streamUrl = String(b.stream_url || '').trim();
+    const validStream = /^https?:\/\//i.test(streamUrl) || streamUrl.startsWith('/');
+    if (!name || !validStream) {
+      res.status(400).json({ error: 'Radio station name and valid audio stream link are required.' });
+      return;
+    }
+    const rawImg = String(b.image_url || '').trim();
+    const safeImg =
+      /^https?:\/\//i.test(rawImg) || rawImg.startsWith('/')
+        ? rawImg
+        : '/src/assets/images/it_channel_tv_studio_1797415678328.jpg';
+    const rawType = String(b.stream_type || '').toLowerCase();
+    const detectedType = rawType || (streamUrl.toLowerCase().includes('.m3u') ? 'm3u8' : 'mp3');
+
+    const info = db
+      .prepare(
+        `INSERT INTO it_radios (name, frequency, category, show_title, image_url, stream_url, stream_type, created_by, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'published')`
+      )
+      .run(
+        name.slice(0, 140),
+        String(b.frequency || 'FM Live').trim().slice(0, 40),
+        String(b.category || 'Tanzania FM').trim().slice(0, 60),
+        String(b.show_title || 'Live Radio Broadcast').trim().slice(0, 250),
+        safeImg.slice(0, 500),
+        streamUrl.slice(0, 800),
+        detectedType.slice(0, 20),
+        req.user!.id
+      );
+    const created = db.prepare(`SELECT * FROM it_radios WHERE id = ?`).get(Number(info.lastInsertRowid));
+    logActivity(req.user!.id, req.user!.email, 'ADMIN_ADDED_RADIO', 'radios', String(info.lastInsertRowid), name);
+    res.status(201).json({ id: info.lastInsertRowid, radio: created });
+    return;
+  }
+
   res.status(400).json({ error: 'Creation not supported for this type.' });
+});
+
+apiRouter.patch('/admin/games/:id', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
+  const numId = Number(req.params.id);
+  const b = req.body || {};
+  const existing = db.prepare(`SELECT * FROM it_games WHERE id = ?`).get(numId) as Record<string, any> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Game not found.' });
+    return;
+  }
+  const nextTitle = b.title !== undefined ? String(b.title).trim().slice(0, 140) : existing.title;
+  const nextBio = b.bio !== undefined ? String(b.bio).trim().slice(0, 2000) : existing.bio;
+  const nextPlatform = b.platform !== undefined ? String(b.platform).trim().slice(0, 60) : existing.platform;
+  const nextSize = b.file_size !== undefined ? String(b.file_size).trim().slice(0, 40) : existing.file_size;
+  const nextImgRaw = b.image_url !== undefined ? String(b.image_url).trim() : String(existing.image_url || '');
+  const nextImg =
+    /^https?:\/\//i.test(nextImgRaw) || nextImgRaw.startsWith('/')
+      ? nextImgRaw.slice(0, 500)
+      : '/src/assets/images/it_gamez_zone_arcade_1797415678982.jpg';
+  const nextDlRaw = b.download_url !== undefined ? String(b.download_url).trim() : String(existing.download_url || '');
+  if (!/^https?:\/\//i.test(nextDlRaw) && !nextDlRaw.startsWith('/')) {
+    res.status(400).json({ error: 'Valid http(s) download link is required.' });
+    return;
+  }
+  const nextStatus = b.status === 'draft' || b.status === 'published' ? b.status : existing.status;
+
+  db.prepare(
+    `UPDATE it_games SET title = ?, bio = ?, platform = ?, file_size = ?, image_url = ?, download_url = ?, status = ? WHERE id = ?`
+  ).run(nextTitle, nextBio, nextPlatform, nextSize, nextImg, nextDlRaw.slice(0, 800), nextStatus, numId);
+
+  const game = db.prepare(`SELECT * FROM it_games WHERE id = ?`).get(numId);
+  logActivity(req.user!.id, req.user!.email, 'ADMIN_UPDATED_GAME', 'games', String(numId), nextTitle);
+  res.json({ ok: true, game });
+});
+
+apiRouter.patch('/admin/movies/:id', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
+  const numId = Number(req.params.id);
+  const b = req.body || {};
+  const existing = db.prepare(`SELECT * FROM it_movies WHERE id = ?`).get(numId) as Record<string, any> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Movie not found.' });
+    return;
+  }
+  const nextTitle = b.title !== undefined ? String(b.title).trim().slice(0, 140) : existing.title;
+  const nextGenre = b.genre !== undefined ? String(b.genre).trim().slice(0, 60) : existing.genre;
+  const nextYear = b.year !== undefined ? Number(b.year) || existing.year : existing.year;
+  const nextDuration = b.duration !== undefined ? String(b.duration).trim().slice(0, 40) : existing.duration;
+  const nextRating = b.rating !== undefined ? String(b.rating).trim().slice(0, 16) : existing.rating;
+  const nextSw = b.synopsis_sw !== undefined ? String(b.synopsis_sw).trim().slice(0, 2000) : existing.synopsis_sw;
+  const nextEn = b.synopsis_en !== undefined ? String(b.synopsis_en).trim().slice(0, 2000) : existing.synopsis_en;
+  const nextImgRaw = b.image_url !== undefined ? String(b.image_url).trim() : String(existing.image_url || '');
+  const nextImg = /^https?:\/\//i.test(nextImgRaw) || nextImgRaw.startsWith('/') ? nextImgRaw.slice(0, 500) : '/src/assets/images/it_movies_cinema_hub_1797415679399.jpg';
+  const nextStreamRaw = b.stream_url !== undefined ? String(b.stream_url).trim() : String(existing.stream_url || '');
+  const nextDlRaw = b.download_url !== undefined ? String(b.download_url).trim() : String(existing.download_url || '');
+  if ((nextStreamRaw && !/^https?:\/\//i.test(nextStreamRaw) && !nextStreamRaw.startsWith('/')) ||
+      (nextDlRaw && !/^https?:\/\//i.test(nextDlRaw) && !nextDlRaw.startsWith('/'))) {
+    res.status(400).json({ error: 'Valid stream/download URL is required.' });
+    return;
+  }
+  const nextType = b.stream_type !== undefined ? String(b.stream_type).trim().slice(0, 20) : existing.stream_type;
+  const rawMode = b.action_mode !== undefined ? String(b.action_mode).toLowerCase() : String(existing.action_mode || 'both');
+  const nextMode = rawMode === 'watch' || rawMode === 'download' ? rawMode : 'both';
+  const nextTier = b.access_tier !== undefined
+    ? (String(b.access_tier).toLowerCase() === 'premium' ? 'premium' : 'free')
+    : (existing.access_tier || 'free');
+  const nextStatus = b.status === 'draft' || b.status === 'published' ? b.status : existing.status;
+
+  db.prepare(
+    `UPDATE it_movies SET title = ?, genre = ?, year = ?, duration = ?, rating = ?, synopsis_sw = ?, synopsis_en = ?, image_url = ?, stream_url = ?, download_url = ?, stream_type = ?, action_mode = ?, access_tier = ?, status = ? WHERE id = ?`
+  ).run(nextTitle, nextGenre, nextYear, nextDuration, nextRating, nextSw, nextEn, nextImg, nextStreamRaw.slice(0, 800), nextDlRaw.slice(0, 800), nextType, nextMode, nextTier, nextStatus, numId);
+
+  const movie = db.prepare(`SELECT * FROM it_movies WHERE id = ?`).get(numId);
+  res.json({ ok: true, movie });
+});
+
+apiRouter.patch('/admin/channels/:id', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
+  const numId = Number(req.params.id);
+  const b = req.body || {};
+  const existing = db.prepare(`SELECT * FROM it_channels WHERE id = ?`).get(numId) as Record<string, any> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Channel not found.' });
+    return;
+  }
+  const nextName = b.name !== undefined ? String(b.name).trim().slice(0, 140) : existing.name;
+  const nextCategory = b.category !== undefined ? String(b.category).trim().slice(0, 60) : existing.category;
+  const nextProgram = b.program !== undefined ? String(b.program).trim().slice(0, 250) : existing.program;
+  const nextSchedule = b.schedule !== undefined ? String(b.schedule).trim().slice(0, 80) : existing.schedule;
+  const nextQuality = b.quality !== undefined ? String(b.quality).trim().slice(0, 40) : existing.quality;
+  const nextStreamRaw = b.stream_url !== undefined ? String(b.stream_url).trim() : String(existing.stream_url || '');
+  if (!/^https?:\/\//i.test(nextStreamRaw) && !nextStreamRaw.startsWith('/')) {
+    res.status(400).json({ error: 'Valid http(s) stream link is required.' });
+    return;
+  }
+  const lower = nextStreamRaw.toLowerCase();
+  const nextType = b.stream_type !== undefined ? String(b.stream_type).trim().slice(0, 20) : (lower.includes('.mpd') ? 'mpd' : lower.includes('.m3u') ? 'm3u8' : existing.stream_type);
+  const nextImgRaw = b.image_url !== undefined ? String(b.image_url).trim() : String(existing.image_url || '');
+  const nextImg = /^https?:\/\//i.test(nextImgRaw) || nextImgRaw.startsWith('/') ? nextImgRaw.slice(0, 500) : '/src/assets/images/it_channel_tv_studio_1797415678328.jpg';
+  const nextTier = b.access_tier !== undefined
+    ? (String(b.access_tier).toLowerCase() === 'premium' ? 'premium' : 'free')
+    : (existing.access_tier || 'free');
+  const nextStatus = b.status === 'draft' || b.status === 'published' ? b.status : existing.status;
+
+  db.prepare(
+    `UPDATE it_channels SET name = ?, category = ?, program = ?, schedule = ?, quality = ?, access_tier = ?, stream_url = ?, stream_type = ?, image_url = ?, status = ? WHERE id = ?`
+  ).run(nextName, nextCategory, nextProgram, nextSchedule, nextQuality, nextTier, nextStreamRaw.slice(0, 800), nextType, nextImg, nextStatus, numId);
+
+  const channel = db.prepare(`SELECT * FROM it_channels WHERE id = ?`).get(numId);
+  res.json({ ok: true, channel });
+});
+
+apiRouter.patch('/admin/radios/:id', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
+  const numId = Number(req.params.id);
+  const b = req.body || {};
+  const existing = db.prepare(`SELECT * FROM it_radios WHERE id = ?`).get(numId) as Record<string, any> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Radio station not found.' });
+    return;
+  }
+  const nextName = b.name !== undefined ? String(b.name).trim().slice(0, 140) : existing.name;
+  const nextFreq = b.frequency !== undefined ? String(b.frequency).trim().slice(0, 40) : existing.frequency;
+  const nextCat = b.category !== undefined ? String(b.category).trim().slice(0, 60) : existing.category;
+  const nextShow = b.show_title !== undefined ? String(b.show_title).trim().slice(0, 250) : existing.show_title;
+  const nextStreamRaw = b.stream_url !== undefined ? String(b.stream_url).trim() : String(existing.stream_url || '');
+  if (!/^https?:\/\//i.test(nextStreamRaw) && !nextStreamRaw.startsWith('/')) {
+    res.status(400).json({ error: 'Valid http(s) stream link is required.' });
+    return;
+  }
+  const nextType = b.stream_type !== undefined ? String(b.stream_type).trim().slice(0, 20) : existing.stream_type;
+  const nextImgRaw = b.image_url !== undefined ? String(b.image_url).trim() : String(existing.image_url || '');
+  const nextImg = /^https?:\/\//i.test(nextImgRaw) || nextImgRaw.startsWith('/') ? nextImgRaw.slice(0, 500) : '/src/assets/images/it_channel_tv_studio_1797415678328.jpg';
+  const nextStatus = b.status === 'draft' || b.status === 'published' ? b.status : existing.status;
+
+  db.prepare(
+    `UPDATE it_radios SET name = ?, frequency = ?, category = ?, show_title = ?, image_url = ?, stream_url = ?, stream_type = ?, status = ? WHERE id = ?`
+  ).run(nextName, nextFreq, nextCat, nextShow, nextImg, nextStreamRaw.slice(0, 800), nextType, nextStatus, numId);
+
+  const radio = db.prepare(`SELECT * FROM it_radios WHERE id = ?`).get(numId);
+  res.json({ ok: true, radio });
 });
 
 apiRouter.patch('/admin/content/:type/:id', requireAdminPortal(['admin', 'content_manager', 'academic_manager']), (req: AuthedRequest, res) => {
@@ -3893,11 +5308,23 @@ apiRouter.patch('/admin/content/:type/:id', requireAdminPortal(['admin', 'conten
     contact: 'contact_messages',
     videos: 'study_videos',
     study_notes: 'study_notes',
+    user_posts: 'user_posts',
+    games: 'it_games',
+    movies: 'it_movies',
+    channels: 'it_channels',
+    radios: 'it_radios',
   };
 
   if (type === 'study_notes' && (status === 'published' || status === 'pending' || status === 'draft')) {
     db.prepare(`UPDATE study_notes SET status = ? WHERE id = ?`).run(status, numId);
     logActivity(req.user!.id, req.user!.email, 'ADMIN_UPDATED_STUDY_NOTE_STATUS', type, id, String(status));
+    res.json({ ok: true });
+    return;
+  }
+
+  if (type === 'user_posts' && (status === 'published' || status === 'hidden' || status === 'pending')) {
+    db.prepare(`UPDATE user_posts SET status = ? WHERE id = ?`).run(status, numId);
+    logActivity(req.user!.id, req.user!.email, 'ADMIN_UPDATED_USER_POST_STATUS', type, id, String(status));
     res.json({ ok: true });
     return;
   }
@@ -3913,6 +5340,13 @@ apiRouter.patch('/admin/content/:type/:id', requireAdminPortal(['admin', 'conten
   if (type === 'announcements' && active !== undefined) {
     db.prepare(`UPDATE announcements SET active = ? WHERE id = ?`).run(active ? 1 : 0, numId);
     logActivity(req.user!.id, req.user!.email, 'ADMIN_TOGGLED_ANNOUNCEMENT', type, id, String(active));
+    res.json({ ok: true });
+    return;
+  }
+
+  if (type === 'schools' && req.body?.verified !== undefined) {
+    db.prepare(`UPDATE schools SET verified = ? WHERE id = ?`).run(req.body.verified ? 1 : 0, numId);
+    logActivity(req.user!.id, req.user!.email, 'ADMIN_UPDATED_SCHOOL_VERIFIED', type, id, String(req.body.verified));
     res.json({ ok: true });
     return;
   }
@@ -3943,6 +5377,12 @@ apiRouter.delete('/admin/content/:type/:id', requireAdminPortal(['admin', 'conte
     contact: 'contact_messages',
     videos: 'study_videos',
     study_notes: 'study_notes',
+    user_posts: 'user_posts',
+    schools: 'schools',
+    games: 'it_games',
+    movies: 'it_movies',
+    channels: 'it_channels',
+    radios: 'it_radios',
   };
   const table = tableMap[type];
   if (!table) {
@@ -4015,3 +5455,209 @@ apiRouter.get('/admin/backup', requireAdminPortal(['admin']), (req: AuthedReques
   logActivity(req.user!.id, req.user!.email, 'ADMIN_EXPORTED_BACKUP', 'system', 'db', 'Exported JSON backup');
   res.json(snapshot);
 });
+
+// ============================================================================
+// IT SERVICE CENTER ORDERS, PAYMENT LINKS & DAILY GIFTS
+// ============================================================================
+
+const IT_ALLOWED_CATEGORIES = new Set([
+  'boost_follower',
+  'panel',
+  'payment_link',
+  'bot_free_get',
+  'domain_hosting',
+  'qdl',
+  'upcoming_notify',
+]);
+
+apiRouter.get('/it-services/my', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.user!.id;
+  const today = new Date().toISOString().slice(0, 10);
+  const orders = db
+    .prepare(`SELECT * FROM it_service_orders WHERE user_id = ? ORDER BY id DESC LIMIT 40`)
+    .all(uid);
+  const gifts = db
+    .prepare(`SELECT * FROM it_daily_gifts WHERE user_id = ? ORDER BY id DESC LIMIT 20`)
+    .all(uid) as { gift_type: string; claim_date: string; promo_code: string }[];
+  const claimedToday = gifts.some((g) => g.gift_type === 'daily' && g.claim_date === today);
+  const redeemedCodes = gifts.filter((g) => g.promo_code).map((g) => g.promo_code);
+  res.json({ orders, gifts, claimedToday, redeemedCodes, today });
+});
+
+apiRouter.post('/it-services/orders', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.user!.id;
+  const b = req.body || {};
+  const category = String(b.service_category || '').trim();
+  const serviceName = String(b.service_name || '').trim().slice(0, 140);
+  const targetInput = String(b.target_input || '').trim().slice(0, 240);
+  const quantity = Math.max(1, Math.min(1_000_000, Number(b.quantity) || 1));
+  const priceTzs = Math.max(0, Math.min(100_000_000, Number(b.price_tzs) || 0));
+  const rawDetails = b.details && typeof b.details === 'object' ? b.details : {};
+
+  if (!IT_ALLOWED_CATEGORIES.has(category) || !serviceName) {
+    res.status(400).json({ error: 'Huduma au jina la ombi halijakamilika.' });
+    return;
+  }
+
+  const prefix = category === 'payment_link' ? 'PAY' : category === 'boost_follower' ? 'BST' : 'IT';
+  const refCode = `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
+  const status = category === 'payment_link' ? 'ready' : category === 'upcoming_notify' ? 'subscribed' : 'processing';
+
+  const info = db
+    .prepare(
+      `INSERT INTO it_service_orders (
+         user_id, service_category, service_name, target_input, quantity, price_tzs, status, reference_code, details_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(uid, category, serviceName, targetInput, quantity, priceTzs, status, refCode, JSON.stringify(rawDetails));
+
+  const order = db.prepare(`SELECT * FROM it_service_orders WHERE id = ?`).get(Number(info.lastInsertRowid));
+  logActivity(uid, req.user!.email, 'IT_SERVICE_ORDER', category, refCode, `${serviceName} (${quantity})`);
+  res.status(201).json({ order });
+});
+
+apiRouter.delete('/it-services/orders/:id', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.user!.id;
+  const orderId = Number(req.params.id);
+  const existing = db
+    .prepare(`SELECT id, user_id FROM it_service_orders WHERE id = ?`)
+    .get(orderId) as { id: number; user_id: number } | undefined;
+  if (!existing || existing.user_id !== uid) {
+    res.status(404).json({ error: 'Order not found.' });
+    return;
+  }
+  db.prepare(`DELETE FROM it_service_orders WHERE id = ? AND user_id = ?`).run(orderId, uid);
+  res.json({ ok: true });
+});
+
+apiRouter.post('/it-services/gift-claim', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.user!.id;
+  const today = new Date().toISOString().slice(0, 10);
+  const mode = req.body?.mode === 'promo' ? 'promo' : 'daily';
+  const rawCode = String(req.body?.promo_code || '').trim().toUpperCase();
+
+  if (mode === 'daily') {
+    const already = db
+      .prepare(`SELECT id FROM it_daily_gifts WHERE user_id = ? AND gift_type = 'daily' AND claim_date = ?`)
+      .get(uid, today);
+    if (already) {
+      res.status(409).json({ error: 'Tayari umechukua zawadi yako ya leo! Rudi tena kesho.' });
+      return;
+    }
+
+    const coinsAwarded = 3;
+    const rewardLabel = 'Daily IT Gift (+3 Elara AI Coins & +3 Mins Voice)';
+    const info = db
+      .prepare(
+        `INSERT INTO it_daily_gifts (user_id, claim_date, gift_type, promo_code, reward_label, coins_awarded)
+         VALUES (?, ?, 'daily', '', ?, ?)`
+      )
+      .run(uid, today, rewardLabel, coinsAwarded);
+
+    db.prepare(
+      `UPDATE users SET ai_coins = COALESCE(ai_coins, 0) + ?, ai_voice_seconds = COALESCE(ai_voice_seconds, 0) + 180 WHERE id = ?`
+    ).run(coinsAwarded, uid);
+
+    const gift = db.prepare(`SELECT * FROM it_daily_gifts WHERE id = ?`).get(Number(info.lastInsertRowid));
+    const freshUser = db.prepare(`SELECT * FROM users WHERE id = ?`).get(uid) as Record<string, unknown>;
+    logActivity(uid, req.user!.email, 'IT_GIFT_DAILY_CLAIM', 'gift', today, rewardLabel);
+    res.json({ ok: true, gift, coinsAwarded, rewardLabel, user: safeUserRow(freshUser) });
+    return;
+  }
+
+  const PROMO_REWARDS: Record<string, { coins: number; label: string }> = {
+    ELARA2026: { coins: 5, label: 'ELARA2026 Welcome Bonus (+5 AI Coins)' },
+    TECHFREE: { coins: 4, label: 'TECHFREE IT Hub Bonus (+4 AI Coins)' },
+    BOOSTVIP: { coins: 6, label: 'BOOSTVIP Service Bonus (+6 AI Coins)' },
+  };
+  const promo = PROMO_REWARDS[rawCode];
+  if (!promo) {
+    res.status(400).json({ error: 'Code ya zawadi si sahihi. Jaribu ELARA2026, TECHFREE au BOOSTVIP.' });
+    return;
+  }
+
+  const used = db
+    .prepare(`SELECT id FROM it_daily_gifts WHERE user_id = ? AND promo_code = ?`)
+    .get(uid, rawCode);
+  if (used) {
+    res.status(409).json({ error: `Code ${rawCode} tayari imeshatumika kwenye akaunti yako.` });
+    return;
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO it_daily_gifts (user_id, claim_date, gift_type, promo_code, reward_label, coins_awarded)
+       VALUES (?, ?, 'promo', ?, ?, ?)`
+    )
+    .run(uid, today, rawCode, promo.label, promo.coins);
+
+  db.prepare(
+    `UPDATE users SET ai_coins = COALESCE(ai_coins, 0) + ?, ai_voice_seconds = COALESCE(ai_voice_seconds, 0) + ? WHERE id = ?`
+  ).run(promo.coins, promo.coins * 60, uid);
+
+  const gift = db.prepare(`SELECT * FROM it_daily_gifts WHERE id = ?`).get(Number(info.lastInsertRowid));
+  const freshUser = db.prepare(`SELECT * FROM users WHERE id = ?`).get(uid) as Record<string, unknown>;
+  logActivity(uid, req.user!.email, 'IT_GIFT_PROMO_CLAIM', 'gift', rawCode, promo.label);
+  res.json({ ok: true, gift, coinsAwarded: promo.coins, rewardLabel: promo.label, user: safeUserRow(freshUser) });
+});
+
+apiRouter.get('/it-services/games', (_req, res) => {
+  const games = db
+    .prepare(
+      `SELECT id, title, bio, platform, file_size, image_url, download_url, downloads_count, created_at
+       FROM it_games
+       WHERE status = 'published'
+       ORDER BY id DESC`
+    )
+    .all();
+  res.json({ games });
+});
+
+apiRouter.post('/it-services/games/:id/download', (req, res) => {
+  const gameId = Number(req.params.id);
+  const existing = db.prepare(`SELECT * FROM it_games WHERE id = ? AND status = 'published'`).get(gameId) as any;
+  if (!existing) {
+    res.status(404).json({ error: 'Game not found.' });
+    return;
+  }
+  db.prepare(`UPDATE it_games SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = ?`).run(gameId);
+  const updated = db.prepare(`SELECT id, downloads_count FROM it_games WHERE id = ?`).get(gameId);
+  res.json({ ok: true, game: updated });
+});
+
+apiRouter.get('/it-services/movies', (_req, res) => {
+  const movies = db
+    .prepare(
+      `SELECT id, title, genre, year, duration, rating, synopsis_sw, synopsis_en, image_url, stream_url, download_url, stream_type, action_mode, access_tier, is_featured, created_at
+       FROM it_movies
+       WHERE status = 'published'
+       ORDER BY is_featured DESC, id DESC`
+    )
+    .all();
+  res.json({ movies });
+});
+
+apiRouter.get('/it-services/channels', (_req, res) => {
+  const channels = db
+    .prepare(
+      `SELECT id, name, category, program, schedule, quality, access_tier, stream_url, stream_type, image_url, created_at
+       FROM it_channels
+       WHERE status = 'published'
+       ORDER BY id ASC`
+    )
+    .all();
+  res.json({ channels });
+});
+
+apiRouter.get('/it-services/radios', (_req, res) => {
+  const radios = db
+    .prepare(
+      `SELECT id, name, frequency, category, show_title, image_url, stream_url, stream_type, created_at
+       FROM it_radios
+       WHERE status = 'published'
+       ORDER BY id ASC`
+    )
+    .all();
+  res.json({ radios });
+});
+

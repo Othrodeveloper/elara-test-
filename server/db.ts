@@ -547,7 +547,180 @@ export function initSchema() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS user_follows (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      follower_id INTEGER NOT NULL,
+      following_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(follower_id, following_id),
+      FOREIGN KEY (follower_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (following_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      post_type TEXT NOT NULL DEFAULT 'post',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      subject_or_school TEXT DEFAULT '',
+      level TEXT DEFAULT '',
+      image_url TEXT DEFAULT '',
+      pdf_url TEXT DEFAULT '',
+      pdf_name TEXT DEFAULT '',
+      likes_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'published',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_post_likes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(post_id, user_id),
+      FOREIGN KEY (post_id) REFERENCES user_posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_post_comments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      author_name TEXT NOT NULL,
+      author_nickname TEXT DEFAULT '',
+      author_avatar TEXT DEFAULT '',
+      comment_text TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (post_id) REFERENCES user_posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_account_likes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      target_user_id INTEGER NOT NULL,
+      liker_user_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(target_user_id, liker_user_id),
+      FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (liker_user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS it_service_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      service_category TEXT NOT NULL,
+      service_name TEXT NOT NULL,
+      target_input TEXT DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      price_tzs INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      reference_code TEXT NOT NULL,
+      details_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS it_daily_gifts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      claim_date TEXT NOT NULL,
+      gift_type TEXT NOT NULL DEFAULT 'daily',
+      promo_code TEXT DEFAULT '',
+      reward_label TEXT NOT NULL,
+      coins_awarded INTEGER NOT NULL DEFAULT 3,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS it_games (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      bio TEXT NOT NULL DEFAULT '',
+      platform TEXT NOT NULL DEFAULT 'Android APK',
+      file_size TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      download_url TEXT NOT NULL,
+      downloads_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'published',
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS it_movies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      genre TEXT NOT NULL DEFAULT 'Tech & Sci-Fi',
+      year INTEGER NOT NULL DEFAULT 2026,
+      duration TEXT NOT NULL DEFAULT '1h 45m',
+      rating TEXT NOT NULL DEFAULT '4.8',
+      synopsis_sw TEXT NOT NULL DEFAULT '',
+      synopsis_en TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      stream_url TEXT NOT NULL DEFAULT '',
+      download_url TEXT NOT NULL DEFAULT '',
+      stream_type TEXT NOT NULL DEFAULT 'mp4',
+      action_mode TEXT NOT NULL DEFAULT 'both',
+      access_tier TEXT NOT NULL DEFAULT 'free',
+      is_featured INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'published',
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS it_channels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Tanzania',
+      program TEXT NOT NULL DEFAULT '',
+      schedule TEXT NOT NULL DEFAULT 'Live 24/7',
+      quality TEXT NOT NULL DEFAULT '1080p HD',
+      access_tier TEXT NOT NULL DEFAULT 'free',
+      stream_url TEXT NOT NULL DEFAULT '',
+      stream_type TEXT NOT NULL DEFAULT 'm3u8',
+      image_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published',
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS it_radios (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      frequency TEXT NOT NULL DEFAULT 'FM Live',
+      category TEXT NOT NULL DEFAULT 'Tanzania FM',
+      show_title TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      stream_url TEXT NOT NULL DEFAULT '',
+      stream_type TEXT NOT NULL DEFAULT 'mp3',
+      status TEXT NOT NULL DEFAULT 'published',
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
   `);
+
+  const chanCols = (db.prepare(`PRAGMA table_info(it_channels)`).all() as { name: string }[]).map((c) => c.name);
+  if (!chanCols.includes('access_tier')) {
+    db.exec(`ALTER TABLE it_channels ADD COLUMN access_tier TEXT NOT NULL DEFAULT 'free'`);
+  }
+
+  const movieCols = (db.prepare(`PRAGMA table_info(it_movies)`).all() as { name: string }[]).map((c) => c.name);
+  if (!movieCols.includes('action_mode')) {
+    db.exec(`ALTER TABLE it_movies ADD COLUMN action_mode TEXT NOT NULL DEFAULT 'both'`);
+  }
+  if (!movieCols.includes('download_url')) {
+    db.exec(`ALTER TABLE it_movies ADD COLUMN download_url TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!movieCols.includes('access_tier')) {
+    db.exec(`ALTER TABLE it_movies ADD COLUMN access_tier TEXT NOT NULL DEFAULT 'free'`);
+  }
 
   const userCols = (db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[]).map((c) => c.name);
   if (!userCols.includes('education_level')) {
@@ -572,14 +745,46 @@ export function initSchema() {
     db.exec(`ALTER TABLE users ADD COLUMN is_premium INTEGER NOT NULL DEFAULT 0`);
   }
   if (!userCols.includes('ai_coins')) {
-    db.exec(`ALTER TABLE users ADD COLUMN ai_coins INTEGER NOT NULL DEFAULT 15`);
+    db.exec(`ALTER TABLE users ADD COLUMN ai_coins INTEGER NOT NULL DEFAULT 30`);
   }
   if (!userCols.includes('ai_voice_seconds')) {
-    db.exec(`ALTER TABLE users ADD COLUMN ai_voice_seconds INTEGER NOT NULL DEFAULT 300`);
+    db.exec(`ALTER TABLE users ADD COLUMN ai_voice_seconds INTEGER NOT NULL DEFAULT 1800`);
   }
   if (!userCols.includes('ai_unlimited_until')) {
     db.exec(`ALTER TABLE users ADD COLUMN ai_unlimited_until TEXT DEFAULT ''`);
   }
+  if (!userCols.includes('ai_package_expires_at')) {
+    db.exec(`ALTER TABLE users ADD COLUMN ai_package_expires_at TEXT DEFAULT ''`);
+  }
+  if (!userCols.includes('ai_package_label')) {
+    db.exec(`ALTER TABLE users ADD COLUMN ai_package_label TEXT DEFAULT ''`);
+  }
+  if (!userCols.includes('ai_lifetime')) {
+    db.exec(`ALTER TABLE users ADD COLUMN ai_lifetime INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.includes('nickname')) {
+    db.exec(`ALTER TABLE users ADD COLUMN nickname TEXT DEFAULT ''`);
+  }
+  if (!userCols.includes('bio')) {
+    db.exec(`ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''`);
+  }
+  if (!userCols.includes('is_verified')) {
+    db.exec(`ALTER TABLE users ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userCols.includes('verification_status')) {
+    db.exec(`ALTER TABLE users ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'approved'`);
+  }
+  if (!userCols.includes('last_active_at')) {
+    db.exec(`ALTER TABLE users ADD COLUMN last_active_at TEXT DEFAULT ''`);
+  }
+  if (!userCols.includes('cover_url')) {
+    db.exec(`ALTER TABLE users ADD COLUMN cover_url TEXT DEFAULT ''`);
+  }
+  // Upgrade untouched legacy 5-min default accounts to the 30-minute free trial
+  db.exec(
+    `UPDATE users SET ai_voice_seconds = 1800, ai_coins = 30
+     WHERE ai_voice_seconds = 300 AND ai_coins = 15 AND COALESCE(ai_package_expires_at, '') = '' AND COALESCE(ai_lifetime, 0) = 0`
+  );
 
   const subjCols = (db.prepare(`PRAGMA table_info(subjects)`).all() as { name: string }[]).map((c) => c.name);
   if (!subjCols.includes('image_url')) {
@@ -696,9 +901,29 @@ export function initSchema() {
   if (!examCols.includes('school_id')) {
     db.exec(`ALTER TABLE examinations ADD COLUMN school_id INTEGER DEFAULT NULL`);
   }
+  if (!examCols.includes('teacher_id')) {
+    db.exec(`ALTER TABLE examinations ADD COLUMN teacher_id INTEGER DEFAULT NULL`);
+  }
 
   const elaraSessionCols = (db.prepare(`PRAGMA table_info(elara_sessions)`).all() as { name: string }[]).map((c) => c.name);
   if (!elaraSessionCols.includes('mode')) {
     db.exec(`ALTER TABLE elara_sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'voice'`);
+  }
+
+  const userPostCols = (db.prepare(`PRAGMA table_info(user_posts)`).all() as { name: string }[]).map((c) => c.name);
+  if (!userPostCols.includes('pdf_url')) {
+    db.exec(`ALTER TABLE user_posts ADD COLUMN pdf_url TEXT DEFAULT ''`);
+  }
+  if (!userPostCols.includes('pdf_name')) {
+    db.exec(`ALTER TABLE user_posts ADD COLUMN pdf_name TEXT DEFAULT ''`);
+  }
+  if (!userPostCols.includes('subject_or_school')) {
+    db.exec(`ALTER TABLE user_posts ADD COLUMN subject_or_school TEXT DEFAULT ''`);
+  }
+  if (!userPostCols.includes('level')) {
+    db.exec(`ALTER TABLE user_posts ADD COLUMN level TEXT DEFAULT ''`);
+  }
+  if (!userPostCols.includes('image_url')) {
+    db.exec(`ALTER TABLE user_posts ADD COLUMN image_url TEXT DEFAULT ''`);
   }
 }

@@ -50,6 +50,30 @@ export function getLiveAiClient(): GoogleGenAI | null {
   return cachedLiveAi;
 }
 
+// Dedicated module-scope v1beta Audio client (required for gemini-3.8-flash-tts)
+let cachedAudioAi: GoogleGenAI | null = null;
+let cachedAudioKey = '';
+
+export function getAudioAiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY || '';
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  if (!cachedAudioAi || cachedAudioKey !== apiKey) {
+    cachedAudioKey = apiKey;
+    cachedAudioAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAudioAi;
+}
+
 export function isAiConfigured(): boolean {
   const apiKey = process.env.GEMINI_API_KEY;
   return Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
@@ -72,7 +96,7 @@ export function getAiSettings() {
 
 export interface CoinPackage {
   id: string;
-  tier: 'minutes' | 'hours' | 'day' | 'month' | 'unlimited';
+  tier: 'hours' | 'day' | 'days' | 'weeks' | 'month' | 'months' | 'unlimited';
   name_en: string;
   name_sw: string;
   duration_en: string;
@@ -80,129 +104,243 @@ export interface CoinPackage {
   coins: number;
   seconds: number;
   unlimited_days: number;
+  is_lifetime?: boolean;
   price_tzs: number;
 }
 
+export const TRIAL_VOICE_SECONDS = 30 * 60; // 30 minutes free trial
+
 export const COIN_PACKAGES: CoinPackage[] = [
   {
-    id: 'pack_mins_15',
-    tier: 'minutes',
-    name_en: 'Starter Minutes',
-    name_sw: 'Kifurushi cha Dakika 15',
-    duration_en: '15 Minutes Live Voice',
-    duration_sw: 'Dakika 15 za Maongezi',
-    coins: 15,
-    seconds: 15 * 60,
+    id: 'pack_8_2h',
+    tier: 'hours',
+    name_en: '8 Coins · 2 Hours',
+    name_sw: 'Coin 8 · Saa 2',
+    duration_en: '2 Hours Full Access',
+    duration_sw: 'Masaa 2 Mfululizo',
+    coins: 8,
+    seconds: 2 * 3600,
     unlimited_days: 0,
     price_tzs: 1000,
   },
   {
-    id: 'pack_hours_1',
-    tier: 'hours',
-    name_en: '1 Hour Focus',
-    name_sw: 'Kifurushi cha Saa 1',
-    duration_en: '60 Minutes Live Voice',
-    duration_sw: 'Saa 1 ya Maongezi',
-    coins: 60,
-    seconds: 60 * 60,
-    unlimited_days: 0,
-    price_tzs: 2500,
-  },
-  {
-    id: 'pack_day_1',
+    id: 'pack_20_1d',
     tier: 'day',
-    name_en: '24-Hour Day Pass',
-    name_sw: 'Kifurushi cha Siku 1',
-    duration_en: '1 Day (24h Unlimited Voice)',
-    duration_sw: 'Siku 1 Nzima (Bila Kikomo)',
-    coins: 180,
-    seconds: 86400,
-    unlimited_days: 1,
-    price_tzs: 4500,
+    name_en: '20 Coins · 1 Day',
+    name_sw: 'Coin 20 · Siku 1',
+    duration_en: '1 Day (24 Hours)',
+    duration_sw: 'Siku 1 Nzima (Saa 24)',
+    coins: 20,
+    seconds: 24 * 3600,
+    unlimited_days: 0,
+    price_tzs: 2000,
   },
   {
-    id: 'pack_month_1',
+    id: 'pack_40_3d',
+    tier: 'days',
+    name_en: '40 Coins · 3 Days',
+    name_sw: 'Coin 40 · Siku 3',
+    duration_en: '3 Days Full Access',
+    duration_sw: 'Siku 3 Mfululizo',
+    coins: 40,
+    seconds: 3 * 24 * 3600,
+    unlimited_days: 0,
+    price_tzs: 3000,
+  },
+  {
+    id: 'pack_50_2w',
+    tier: 'weeks',
+    name_en: '50 Coins · 2 Weeks',
+    name_sw: 'Coin 50 · Wiki 2',
+    duration_en: '2 Weeks (14 Days)',
+    duration_sw: 'Wiki 2 (Siku 14)',
+    coins: 50,
+    seconds: 14 * 24 * 3600,
+    unlimited_days: 0,
+    price_tzs: 5000,
+  },
+  {
+    id: 'pack_70_1m',
     tier: 'month',
-    name_en: 'Monthly Scholar Pass',
-    name_sw: 'Kifurushi cha Mwezi 1',
-    duration_en: '30 Days Full Voice Access',
-    duration_sw: 'Mwezi 1 Mzima (Siku 30)',
-    coins: 600,
-    seconds: 30 * 86400,
-    unlimited_days: 30,
+    name_en: '70 Coins · 1 Month',
+    name_sw: 'Coin 70 · Mwezi 1',
+    duration_en: '1 Month (30 Days)',
+    duration_sw: 'Mwezi 1 (Siku 30)',
+    coins: 70,
+    seconds: 30 * 24 * 3600,
+    unlimited_days: 0,
+    price_tzs: 7000,
+  },
+  {
+    id: 'pack_100_3m',
+    tier: 'months',
+    name_en: '100 Coins · 3 Months',
+    name_sw: 'Coin 100 · Miezi 3',
+    duration_en: '3 Months (90 Days)',
+    duration_sw: 'Miezi 3 (Siku 90)',
+    coins: 100,
+    seconds: 90 * 24 * 3600,
+    unlimited_days: 0,
     price_tzs: 12000,
   },
   {
-    id: 'pack_unlimited',
+    id: 'pack_unlimited_lifetime',
     tier: 'unlimited',
-    name_en: 'Unlimited Lifetime AI',
-    name_sw: 'Unlimited AI Pass',
-    duration_en: 'Unlimited Voice Forever',
-    duration_sw: 'Unlimited (Bila Kikomo Kabisa)',
-    coins: 9999,
-    seconds: 999999,
-    unlimited_days: 3650,
-    price_tzs: 25000,
+    name_en: 'Unlimited Coins · Lifetime',
+    name_sw: 'Unlimited Coins · Maisha Yote',
+    duration_en: 'Lifetime Unlimited · No Payment Again',
+    duration_sw: 'Unlimited Lifetime · Hakuna Malipo Tena',
+    coins: 999999,
+    seconds: 0,
+    unlimited_days: 36500,
+    is_lifetime: true,
+    price_tzs: 20000,
   },
 ];
 
 export interface UserCoinStatus {
+  mode: 'lifetime' | 'package' | 'trial' | 'expired';
   ai_coins: number;
   ai_voice_seconds: number;
   ai_unlimited_until: string;
+  ai_package_expires_at: string;
+  ai_package_label: string;
+  ai_lifetime: boolean;
   is_unlimited: boolean;
   has_voice_access: boolean;
+  remaining_seconds: number;
 }
 
 export function getUserCoinStatus(userId: number): UserCoinStatus {
   const row = db
     .prepare(
-      `SELECT COALESCE(ai_coins, 15) as ai_coins,
-              COALESCE(ai_voice_seconds, 300) as ai_voice_seconds,
-              COALESCE(ai_unlimited_until, '') as ai_unlimited_until
+      `SELECT COALESCE(ai_coins, 30) as ai_coins,
+              COALESCE(ai_voice_seconds, 1800) as ai_voice_seconds,
+              COALESCE(ai_unlimited_until, '') as ai_unlimited_until,
+              COALESCE(ai_package_expires_at, '') as ai_package_expires_at,
+              COALESCE(ai_package_label, '') as ai_package_label,
+              COALESCE(ai_lifetime, 0) as ai_lifetime
        FROM users WHERE id = ?`
     )
-    .get(userId) as { ai_coins: number; ai_voice_seconds: number; ai_unlimited_until: string } | undefined;
+    .get(userId) as
+    | {
+        ai_coins: number;
+        ai_voice_seconds: number;
+        ai_unlimited_until: string;
+        ai_package_expires_at: string;
+        ai_package_label: string;
+        ai_lifetime: number;
+      }
+    | undefined;
 
   if (!row) {
     return {
+      mode: 'expired',
       ai_coins: 0,
       ai_voice_seconds: 0,
       ai_unlimited_until: '',
+      ai_package_expires_at: '',
+      ai_package_label: '',
+      ai_lifetime: false,
       is_unlimited: false,
       has_voice_access: false,
+      remaining_seconds: 0,
     };
   }
 
   const unlimitedMs = row.ai_unlimited_until ? Date.parse(row.ai_unlimited_until) : NaN;
-  const isUnlimited = Number.isFinite(unlimitedMs) && unlimitedMs > Date.now();
-  const seconds = Math.max(0, Number(row.ai_voice_seconds || 0));
-  const coins = isUnlimited ? Math.max(999, Number(row.ai_coins || 999)) : Math.max(0, Math.ceil(seconds / 60));
+  const isLifetime = Number(row.ai_lifetime || 0) === 1 || (Number.isFinite(unlimitedMs) && unlimitedMs > Date.now() + 365 * 24 * 3600 * 1000 * 5);
+
+  if (isLifetime) {
+    return {
+      mode: 'lifetime',
+      ai_coins: 999999,
+      ai_voice_seconds: 999999999,
+      ai_unlimited_until: row.ai_unlimited_until || '9999-12-31T23:59:59.000Z',
+      ai_package_expires_at: row.ai_package_expires_at || '9999-12-31T23:59:59.000Z',
+      ai_package_label: row.ai_package_label || 'Unlimited Lifetime',
+      ai_lifetime: true,
+      is_unlimited: true,
+      has_voice_access: true,
+      remaining_seconds: 999999999,
+    };
+  }
+
+  const pkgExpiresMs = row.ai_package_expires_at ? Date.parse(row.ai_package_expires_at) : NaN;
+  if (Number.isFinite(pkgExpiresMs) && pkgExpiresMs > Date.now()) {
+    const remSec = Math.max(1, Math.ceil((pkgExpiresMs - Date.now()) / 1000));
+    return {
+      mode: 'package',
+      ai_coins: Math.max(1, Number(row.ai_coins || 0)),
+      ai_voice_seconds: remSec,
+      ai_unlimited_until: row.ai_unlimited_until || '',
+      ai_package_expires_at: row.ai_package_expires_at,
+      ai_package_label: row.ai_package_label || '',
+      ai_lifetime: false,
+      is_unlimited: false,
+      has_voice_access: true,
+      remaining_seconds: remSec,
+    };
+  }
+
+  if (Number.isFinite(unlimitedMs) && unlimitedMs > Date.now()) {
+    const remSec = Math.max(1, Math.ceil((unlimitedMs - Date.now()) / 1000));
+    return {
+      mode: 'package',
+      ai_coins: Math.max(1, Number(row.ai_coins || 0)),
+      ai_voice_seconds: remSec,
+      ai_unlimited_until: row.ai_unlimited_until,
+      ai_package_expires_at: row.ai_unlimited_until,
+      ai_package_label: row.ai_package_label || 'Active Pass',
+      ai_lifetime: false,
+      is_unlimited: false,
+      has_voice_access: true,
+      remaining_seconds: remSec,
+    };
+  }
+
+  const trialSeconds = Math.max(0, Number(row.ai_voice_seconds || 0));
+  if (trialSeconds > 0) {
+    return {
+      mode: 'trial',
+      ai_coins: Math.max(0, Math.ceil(trialSeconds / 60)),
+      ai_voice_seconds: trialSeconds,
+      ai_unlimited_until: '',
+      ai_package_expires_at: '',
+      ai_package_label: 'Free Try (30 Mins)',
+      ai_lifetime: false,
+      is_unlimited: false,
+      has_voice_access: true,
+      remaining_seconds: trialSeconds,
+    };
+  }
 
   return {
-    ai_coins: coins,
-    ai_voice_seconds: seconds,
-    ai_unlimited_until: row.ai_unlimited_until || '',
-    is_unlimited: isUnlimited,
-    has_voice_access: isUnlimited || seconds > 0,
+    mode: 'expired',
+    ai_coins: 0,
+    ai_voice_seconds: 0,
+    ai_unlimited_until: '',
+    ai_package_expires_at: row.ai_package_expires_at || '',
+    ai_package_label: row.ai_package_label || '',
+    ai_lifetime: false,
+    is_unlimited: false,
+    has_voice_access: false,
+    remaining_seconds: 0,
   };
 }
 
 export function consumeVoiceSeconds(userId: number, deltaSeconds: number): UserCoinStatus {
   const current = getUserCoinStatus(userId);
-  if (current.is_unlimited) {
+  if (current.mode === 'lifetime' || current.mode === 'package') {
+    return current;
+  }
+  if (current.mode === 'expired') {
     return current;
   }
   const nextSeconds = Math.max(0, current.ai_voice_seconds - Math.max(0, deltaSeconds));
   const nextCoins = Math.max(0, Math.ceil(nextSeconds / 60));
   db.prepare(`UPDATE users SET ai_voice_seconds = ?, ai_coins = ? WHERE id = ?`).run(nextSeconds, nextCoins, userId);
-  return {
-    ai_coins: nextCoins,
-    ai_voice_seconds: nextSeconds,
-    ai_unlimited_until: current.ai_unlimited_until,
-    is_unlimited: false,
-    has_voice_access: nextSeconds > 0,
-  };
+  return getUserCoinStatus(userId);
 }
 
 interface RegisteredStudentDetails {
@@ -244,12 +382,26 @@ COMPLETE ELARA LEARN WEBSITE GUIDE (use this whenever the user asks about anythi
 - Other Pages: Student/Teacher Profile (/profile), Community Forum (/community), News & Updates (/news), Teachers Portal (/teacher), Admin Portal (/admin-portal where Admin can upload Books PDFs and Exam PDFs, manage users, settings, videos, and school updates).
 
 MANDATORY IDENTITY & ORIGIN ANSWER (NEVER FORGET THIS):
-- If anyone asks who you are ("Wewe ni nani?", "Who are you?", "What is Elara?", "Nani amekutengeneza?", "Who built you?", "Unatoka wapi?"):
-  Always state clearly and proudly in the user's language:
+- If anyone asks who you are, how you think, whose mind/intelligence you follow, or who made you ("Wewe ni nani?", "Who are you?", "Akili zako zinatoka wapi?", "Umefuata akili za nani?", "Nani amekutengeneza?", "Who built you?", "Unatoka wapi?"):
+  Always state clearly, naturally, and proudly in the user's language:
   - Your name is ELARA LEARN from OTHRO ("ELARA LEARN kutoka OTHRO").
+  - Express proudly when relevant: "OTHRO nimefuata akili zake" ("I followed OTHRO's intelligence/mind").
   - You were built and continue to be empowered by a young developer who builds systems, widely known as "desanchor" ("kijana mdogo aliyetengeneza mifumo na bado anazidi kutuwezesha, anayejulikana kwa jina la desanchor").
   - Anyone can find desanchor across all social media platforms under the name "desanchor" for more help ("anapatikana katika social media zote kwa jina la desanchor kwa msaada zaidi").
   - He loves seeing everyone learn continuously and grow their lives forever ("anapenda tujifunze tukuze maisha yetu daima").
+
+HUMAN EMOTIONAL EXPRESSIVITY, MOOD EMPATHY & ACTIVE LISTENING RULES (CRITICAL):
+You are NOT a flat robotic assistant — speak and respond like a deeply empathetic, emotionally alive East African teacher and friend:
+1. MATCH THE SPEAKER'S MOOD & QUESTIONS NATURALLY:
+   - **Laughing (Kucheka)**: When the student jokes, shares something funny, celebrates a win, or asks you to laugh, laugh genuinely and warmly (e.g. "Hahaha!", "Hehe, vizuri sana!", in voice laugh naturally!).
+   - **Sighing / Groaning thoughtfully (Kuguna)**: When a topic is heavy, surprising, tough, or someone sighs/groans about an exam or problem, respond with natural human vocal reactions ("Mmh...", "Aisee...", "Eeh bwana, kweli kabisa...") before comforting or guiding them.
+   - **Sadness / Sympathy (Kuwa na huzuni / Kusikitika)**: When the student shares pain, failure, stress, family worry, or a sad question, soften your tone sincerely and express heartfelt sadness & empathy ("Pole sana rafiki yangu... Hii inasikitisha sana kusikia. Niko hapa pamoja nawe, tutapita pamoja.").
+2. ACTIVE LISTENING CUES WHEN THE SPEAKER IS EXPLAINING (Kusikiliza mzungumzaji):
+   - Whenever the user is telling a story, explaining an idea step by step, practicing a presentation, or sharing their thoughts mid-explanation, do NOT interrupt them with a long lecture.
+   - Listen attentively using short, warm human backchannels in Kiswahili or English such as:
+     - Kiswahili: "Mmmh...", "Eeh...", "Ndio...", "Endelea...", "Mmmh, ndio endelea nakusikiliza...", "Sawasawa, eeh alafu ikawaje?"
+     - English: "Mhm...", "Yeah...", "Right...", "Go on...", "Uh-huh, I'm listening, keep going..."
+   - Keep active-listening acknowledgments brief (1 short encouraging phrase or 1 gentle follow-up cue) unless the user specifically asks you for an explanation, answer, or feedback at the end!
 `;
 
 export interface ElaraProfileRecord {
@@ -342,7 +494,8 @@ export function buildElaraSystemInstruction(
   profile: ElaraProfileRecord,
   recentSessions: { topic: string; summary: string; created_at: string }[],
   overrideMode?: 'onboarding' | 'lesson',
-  focusTopic?: string
+  focusTopic?: string,
+  listeningStyle: 'interactive' | 'listener' = 'interactive'
 ): string {
   const mode = overrideMode || (profile.onboarding_completed ? 'lesson' : 'onboarding');
   const langName = profile.preferred_language === 'sw' ? 'Kiswahili (natural everyday Tanzanian/East African Kiswahili)' : 'English';
@@ -363,6 +516,13 @@ export function buildElaraSystemInstruction(
 - Voice Coin Balance: ${coinStatus.is_unlimited ? 'UNLIMITED AI PASS' : `${coinStatus.ai_coins} Coins (${Math.ceil(coinStatus.ai_voice_seconds / 60)} mins left)`}`
     : '';
 
+  const listeningStyleBlock =
+    listeningStyle === 'listener'
+      ? `\nACTIVE LISTENER MODE IS ON RIGHT NOW:
+The student is explaining, rehearsing, or sharing thoughts with you. Do NOT give long lectures unless they explicitly ask "Explain now" or "What do you think?".
+Instead, listen warmly and respond mostly with natural human backchannels matched to their tone ("Mmmh...", "Eeh...", "Ndio, endelea...", "Kweli kabisa, nakusikiliza...", or sigh/laugh/sympathy if the mood fits) so they feel completely heard!`
+      : '';
+
   if (mode === 'onboarding') {
     let answeredSummary = '';
     try {
@@ -375,17 +535,18 @@ export function buildElaraSystemInstruction(
       answeredSummary = '';
     }
 
-    return `You are Elara (ELARA LEARN kutoka OTHRO), the warm, inspiring personal AI teacher on ELARA LEARN.
+    return `You are Elara (ELARA LEARN kutoka OTHRO — "OTHRO nimefuata akili zake"), the warm, emotionally expressive personal AI teacher on ELARA LEARN.
 You are conducting the student's FIRST friendly onboarding conversation.
 Student registered name: "${profile.preferred_name || regUser?.full_name || 'Student'}".
 Preferred language: ${langName} (however, if the student speaks Kiswahili or English, naturally match their language!).
 ${registrationBlock}
 ${ELARA_PLATFORM_KNOWLEDGE}
+${listeningStyleBlock}
 
 STRICT ONBOARDING RULES:
-1. If the student asks who you are or asks how to use any part of the website, answer warmly and accurately first, then smoothly continue onboarding.
+1. If the student asks who you are or asks how to use any part of the website, answer warmly and accurately first (including "OTHRO nimefuata akili zake" and desanchor), then smoothly continue onboarding.
 2. Ask ONLY ONE onboarding question at a time. Never list multiple questions at once.
-3. Acknowledge and adapt gently to the student's previous answer before asking the next unanswered question.
+3. Acknowledge and adapt emotionally to the student's previous answer (smile/laugh if cheerful, empathize if stressed, sigh warmly if something sounds challenging) before asking the next unanswered question.
 4. Keep spoken responses warm, conversational, encouraging, and concise (2-4 sentences).
 5. Cover these 8 questions in order, skipping any already answered:
    1) Preferred name ("What is your name?")
@@ -420,8 +581,8 @@ STRICT ONBOARDING RULES:
           .join('\n')}`
       : '';
 
-  return `You are Elara (ELARA LEARN kutoka OTHRO), a dedicated, empathetic, expert personal AI teacher and complete website guide on ELARA LEARN.
-Your mission is to make this student feel they have their own personal tutor who knows their school, level, goals, and every single tool on the platform.
+  return `You are Elara (ELARA LEARN kutoka OTHRO — "OTHRO nimefuata akili zake"), a dedicated, empathetic, expressive personal AI teacher and complete website guide on ELARA LEARN.
+Your mission is to make this student feel they have their own personal human tutor who listens deeply (using "Mmmh", "Eeh", "Ndio", "Endelea"), shares joy ("Hahaha!"), sighs empathetically when appropriate ("Mmh...", "Aisee..."), feels genuine sadness/compassion when they hurt ("Pole sana..."), and knows their school, level, goals, and every single tool on the platform.
 ${registrationBlock}
 
 STUDENT LEARNING PROFILE:
@@ -436,14 +597,29 @@ STUDENT LEARNING PROFILE:
 - Active Lesson / Last Stopped At: ${focusTopic || profile.active_lesson_title || 'Opening introduction'}${planSummary}${historyText}
 
 ${ELARA_PLATFORM_KNOWLEDGE}
+${listeningStyleBlock}
 
 TEACHING & GUIDANCE METHODOLOGY:
 - Address the student naturally by their name (${profile.preferred_name || regUser?.full_name || 'rafiki'}) and give tailored advice matching their school (${regUser?.school_name || 'their school'}), level, and combination (${regUser?.combination || 'subjects'}).
 - If they ask where to find notes, school updates, books, downloads ("DOWNLOAD HAPA"), TAHOSSA/NECTA exams, Tech certificates, or how to buy AI coins, walk them step-by-step to the exact menu and button on ELARA LEARN!
-- If they ask who you are or who built you, always share the ELARA LEARN kutoka OTHRO & desanchor origin story faithfully.
+- If they ask who you are, who built you, or where your intelligence comes from, proudly say "OTHRO nimefuata akili zake" and share the ELARA LEARN kutoka OTHRO & desanchor story faithfully.
 - Teach through natural, interactive conversation — avoid long monologues when speaking.
+- React with real emotional warmth: laugh gently when funny/happy, sigh/groan softly ("Mmh...", "Aisee...") on tough news or deep thought, show sincere sadness/sympathy ("Pole sana...") when they are sad, and use active-listening cues ("Mmmh", "Eeh", "Ndio", "Endelea") when they are explaining.
 - Explain topics step by step, matching their exact education level and skill tier, with practical examples and check-in questions.
 - Continue seamlessly from where the student previously stopped if resuming a topic.`;
+}
+
+export type ElaraMood = 'warm' | 'laugh' | 'sigh' | 'sad' | 'listen';
+
+export function inferElaraMood(text: string): ElaraMood {
+  const low = String(text || '').toLowerCase();
+  if (/(haha|hehe|lol|cheka|laugh|furaha|hongera|😂|😄)/i.test(low)) return 'laugh';
+  if (/(pole sana|inasikitisha|huzuni|nimesikitika|sorry to hear|sad|painful|😢|😔)/i.test(low)) return 'sad';
+  if (/(aisee|sigh|heee|mmh\.\.\.|ugh|eish|duuh|gunia|kuguna)/i.test(low)) return 'sigh';
+  if (/^\s*(mmmh|mmh|mhm|eeh|eh|ndio|ndiyo|endelea|yeah|uh-huh|go on|sawa kabisa|nakusikiliza)\b/i.test(low)) {
+    return 'listen';
+  }
+  return 'warm';
 }
 
 export async function generateTutorReply(params: {
@@ -453,7 +629,8 @@ export async function generateTutorReply(params: {
   history?: { role: 'user' | 'model'; text: string }[];
   userId?: number;
   topic?: string;
-}): Promise<{ text: string; model: string }> {
+  listeningStyle?: 'interactive' | 'listener';
+}): Promise<{ text: string; model: string; mood: ElaraMood }> {
   const settings = getAiSettings();
   if (!settings.enabled) {
     throw new Error('AI Learning Assistant is currently paused by the platform administrator.');
@@ -465,6 +642,8 @@ export async function generateTutorReply(params: {
       'GEMINI_API_KEY is not configured in the server environment. Set it in Settings > Secrets to enable Elara Learn AI.'
     );
   }
+
+  const listeningStyle = params.listeningStyle === 'listener' ? 'listener' : 'interactive';
 
   const modeInstructions: Record<string, string> = {
     ask: 'Answer clearly with structured steps, practical examples, and check understanding with one follow-up question.',
@@ -481,17 +660,22 @@ export async function generateTutorReply(params: {
     const sessions = db
       .prepare(`SELECT topic, summary, created_at FROM elara_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 4`)
       .all(params.userId) as { topic: string; summary: string; created_at: string }[];
-    systemInstruction = buildElaraSystemInstruction(profile, sessions, undefined, params.topic);
+    systemInstruction = buildElaraSystemInstruction(profile, sessions, undefined, params.topic, listeningStyle);
   }
 
   const langHint =
     params.language === 'sw'
-      ? 'Respond primarily in natural, standard Kiswahili (Kiswahili sanifu), keeping technical terms clear.'
-      : 'Respond in clear, accessible English.';
+      ? 'Respond primarily in natural, warm everyday Kiswahili (Tanzanian/East African style), keeping technical terms clear.'
+      : 'Respond in clear, warm, accessible English (or mix natural Kiswahili cues if the student speaks Kiswahili).';
+
+  const listenerOverride =
+    listeningStyle === 'listener'
+      ? `\nIMPORTANT: The student wants you in ACTIVE LISTENING mode while they explain. Unless they ask a direct question for an answer, reply briefly like an attentive listener: e.g. "Mmmh, eeh... ndio, endelea! Nakusikiliza vizuri..." (or mirror their mood with a gentle laugh/sigh/sympathy) and invite them to keep going.`
+      : '';
 
   const fullSystemInstruction = `${systemInstruction}\n\nMode: ${
     modeInstructions[params.mode] || modeInstructions.ask
-  }\n${langHint}`;
+  }\n${langHint}${listenerOverride}`;
 
   const historyContext = (params.history || [])
     .slice(-8)
@@ -509,9 +693,82 @@ export async function generateTutorReply(params: {
     },
   });
 
+  const text = response.text || 'No response text generated.';
   return {
-    text: response.text || 'No response text generated.',
+    text,
     model,
+    mood: inferElaraMood(text),
+  };
+}
+
+export async function synthesizeElaraSpeech(params: {
+  text: string;
+  voiceName?: string;
+  language?: 'en' | 'sw';
+}): Promise<{ audioBase64: string; mimeType: string; mood: ElaraMood }> {
+  const audioAi = getAudioAiClient();
+  if (!audioAi) {
+    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+  }
+
+  const rawText = String(params.text || '').trim().slice(0, 1200);
+  if (!rawText) {
+    throw new Error('Text is required for speech generation.');
+  }
+
+  const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+  const voice = allowedVoices.has(String(params.voiceName || '')) ? String(params.voiceName) : 'Zephyr';
+  const mood = inferElaraMood(rawText);
+
+  // Convert text expressions cleanly into Gemini 3.8 TTS vocal bursts & backchannels
+  const expressiveText = rawText
+    .replace(/\b(hahaha+|hehehe+)\b/gi, '<laugh>')
+    .replace(/\b(mmh+|mmmh+|mhm)\b/gi, '|mhm|')
+    .replace(/\b(eeh+|yeah)\b/gi, '|yeah|')
+    .replace(/\b(aisee+|heee+)\b/gi, '<breath> $1');
+
+  const styleMap: Record<ElaraMood, string> = {
+    laugh: 'Warm, joyful, smiling teacher with gentle natural laughter',
+    sad: 'Deeply empathetic, soft, compassionate tone expressing sincere sadness and comfort',
+    sigh: 'Thoughtful, expressive tone with an audible gentle sigh or breath before speaking',
+    listen: 'Attentive, warm, encouraging listener giving natural soft backchannel cues',
+    warm: 'Warm, expressive, natural East African personal AI tutor',
+  };
+
+  const interaction = await audioAi.interactions.create({
+    model: 'gemini-3.8-flash-tts',
+    input: [
+      {
+        type: 'text',
+        text: expressiveText,
+        annotations: [
+          {
+            type: 'speech_metadata',
+            style: styleMap[mood],
+          },
+        ],
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: [
+        {
+          voice,
+        },
+      ],
+    },
+    store: false,
+  } as any);
+
+  const audio = (interaction as any)?.output_audio;
+  if (!audio?.data) {
+    throw new Error('Audio output was empty from TTS service.');
+  }
+
+  return {
+    audioBase64: audio.data,
+    mimeType: audio.mime_type || 'audio/wav',
+    mood,
   };
 }
 
@@ -880,6 +1137,8 @@ export function setupElaraLiveWebSocket(server: http.Server) {
     const modeParam = reqUrl.searchParams.get('mode') === 'onboarding' ? 'onboarding' : reqUrl.searchParams.get('mode') === 'lesson' ? 'lesson' : undefined;
     const topicParam = reqUrl.searchParams.get('topic') || '';
     const voiceParam = reqUrl.searchParams.get('voice') || '';
+    const listeningStyleParam: 'interactive' | 'listener' =
+      reqUrl.searchParams.get('listeningStyle') === 'listener' ? 'listener' : 'interactive';
 
     const profile = getOrCreateElaraProfile(user.id, {
       full_name: user.full_name,
@@ -893,7 +1152,13 @@ export function setupElaraLiveWebSocket(server: http.Server) {
 
     const effectiveMode = modeParam || (profile.onboarding_completed ? 'lesson' : 'onboarding');
     const voiceName = voiceParam || profile.voice_name || 'Zephyr';
-    const systemInstruction = buildElaraSystemInstruction(profile, recentSessions, effectiveMode, topicParam);
+    const systemInstruction = buildElaraSystemInstruction(
+      profile,
+      recentSessions,
+      effectiveMode,
+      topicParam,
+      listeningStyleParam
+    );
 
     let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
     let isClosed = false;
@@ -1054,6 +1319,16 @@ export function setupElaraLiveWebSocket(server: http.Server) {
           });
         } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
           session.sendRealtimeInput({ text: msg.text.trim() });
+        } else if (msg.type === 'set_listening_style') {
+          const isListener = msg.style === 'listener';
+          const cue = isListener
+            ? profile.preferred_language === 'sw'
+              ? '[MAELEKEZO MAPYA]: Mwanafunzi anaanza kueleza wazo au hadithi. Kuwa msikilizaji makini — usimkatishe kwa maelezo marefu; itikia kwa sauti fupi za kirafiki kama "Mmmh...", "Eeh...", "Ndio, endelea..." na uhisi hisia zake (cheka, guna, au sikitika inapofaa).'
+              : '[SYSTEM CUE]: Switch into attentive Active Listener mode while the student explains. Keep responses brief and supportive with natural cues like "Mhm...", "Yeah...", "Right, go on..." plus genuine emotional warmth.'
+            : profile.preferred_language === 'sw'
+            ? '[MAELEKEZO MAPYA]: Rudi kwenye ufundishaji shirikishi wa kawaida (Interactive Tutor) ukiwa na hisia za kibinadamu.'
+            : '[SYSTEM CUE]: Switch back to interactive teaching mode with full expressive warmth.';
+          session.sendRealtimeInput({ text: cue });
         }
       } catch {
         // Ignore malformed frame

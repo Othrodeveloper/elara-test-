@@ -15,6 +15,8 @@ import {
   Eye,
   X,
   Library,
+  BadgeCheck,
+  Heart,
 } from 'lucide-react';
 import { useApp, PageRoute } from '../context/AppContext.tsx';
 import { apiRequest } from '../lib/api.ts';
@@ -34,11 +36,44 @@ interface AnnouncementSlide {
 export const HomePage: React.FC = () => {
   const {
     user,
+    token,
     language,
     t,
     navigate,
     accentColor,
   } = useApp();
+
+  const [membersPreview, setMembersPreview] = useState<any[]>([]);
+  const [membersStats, setMembersStats] = useState({ online_count: 0, offline_count: 0, total_count: 0 });
+
+  useEffect(() => {
+    let active = true;
+    const loadMembers = () => {
+      apiRequest<{
+        students: any[];
+        online_count?: number;
+        offline_count?: number;
+        total_count?: number;
+      }>('/api/community/students', { token })
+        .then((res) => {
+          if (!active) return;
+          const list = res.students || [];
+          setMembersPreview(list.slice(0, 6));
+          setMembersStats({
+            online_count: Number(res.online_count || 0),
+            offline_count: Number(res.offline_count || 0),
+            total_count: Number(res.total_count || list.length),
+          });
+        })
+        .catch(() => {});
+    };
+    loadMembers();
+    const timer = setInterval(loadMembers, 20000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [token]);
 
   const [announcementSlides] = useState<AnnouncementSlide[]>([
     {
@@ -274,11 +309,11 @@ export const HomePage: React.FC = () => {
           accent: '#4F46E5',
         },
         {
-          title: t('studentCommunity'),
+          title: language === 'sw' ? 'Wanachama & Jamii' : 'Members & Community',
           desc:
             language === 'sw'
-              ? 'Uliza maswali na shiriki mijadala na wanafunzi wenzako'
-              : 'Discuss topics and help classmates in the forum',
+              ? 'Ona wanachama walio Online/Offline, fuata na tazama post na mitihani yao'
+              : 'See online/offline members, follow accounts, and view posts & exams',
           image: '/src/assets/images/library_reading_hall_1796459656377.jpg',
           route: 'community',
           icon: Users,
@@ -451,7 +486,11 @@ export const HomePage: React.FC = () => {
               return (
                 <div
                   key={iIdx}
-                  onClick={() => navigate(item.route, item.techCategory ? { techCategory: item.techCategory } : undefined)}
+                  onClick={() =>
+                    item.route === 'community'
+                      ? navigate('community', { communityTab: 'students' })
+                      : navigate(item.route, item.techCategory ? { techCategory: item.techCategory } : undefined)
+                  }
                   className="group bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl overflow-hidden hover:border-slate-400 dark:hover:border-neutral-600 transition-all cursor-pointer flex flex-col justify-between shadow-xs"
                 >
                   <div className="aspect-[16/10] overflow-hidden relative">
@@ -491,6 +530,121 @@ export const HomePage: React.FC = () => {
           </div>
         </section>
       ))}
+
+      {/* 4. LIVE MEMBERS ONLINE & OFFLINE SPOTLIGHT */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-4">
+        <div className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-neutral-800 rounded-2xl p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 theme-accent-text" />
+                <h2 className="text-base sm:text-lg font-bold text-[#0A0A0A] dark:text-white">
+                  {language === 'sw' ? 'Wanachama wa Elara Learn' : 'Elara Learn Members'}
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300 font-medium">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-400">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  <span className="font-mono tabular-nums">{membersStats.online_count}</span>{' '}
+                  {language === 'sw' ? 'Online sasa' : 'Online now'}
+                </span>
+                <span className="text-slate-300 dark:text-neutral-700">·</span>
+                <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                  <span className="w-2 h-2 rounded-full bg-slate-400" />
+                  <span className="font-mono tabular-nums">{membersStats.offline_count}</span>{' '}
+                  {language === 'sw' ? 'Offline' : 'Offline'}
+                </span>
+                <span className="text-slate-300 dark:text-neutral-700">·</span>
+                <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {membersStats.total_count} {language === 'sw' ? 'Jumla' : 'Total'}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('community', { communityTab: 'students' })}
+              style={{ backgroundColor: accentColor }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
+            >
+              <span>{language === 'sw' ? 'Tazama Wanachama Wote' : 'View All Members'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {membersPreview.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {membersPreview.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => navigate('community', { communityTab: 'students', memberId: m.id })}
+                  className="text-left p-3.5 rounded-xl bg-slate-50 dark:bg-[#0F0F0F] border border-slate-200 dark:border-neutral-800 hover:border-[var(--brand-accent)] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="relative w-11 h-11 rounded-full p-0.5 bg-gradient-to-tr from-[var(--brand-accent)] to-amber-400 shrink-0">
+                      {m.avatar_url ? (
+                        <img
+                          src={m.avatar_url}
+                          alt={m.full_name}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full rounded-full object-cover bg-white dark:bg-[#141414]"
+                        />
+                      ) : (
+                        <div className="w-full h-full rounded-full bg-white dark:bg-[#141414] flex items-center justify-center font-bold text-sm text-[#0A0A0A] dark:text-white">
+                          {String(m.full_name || 'U').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1">
+                        <span className="text-sm font-bold text-[#0A0A0A] dark:text-white truncate">
+                          {m.full_name}
+                        </span>
+                        {Number(m.is_verified) === 1 && (
+                          <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 truncate">
+                        <span>
+                          @{m.nickname || String(m.full_name || 'member').trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_')}
+                        </span>
+                        <span>·</span>
+                        <span
+                          className={`inline-flex items-center gap-1 font-semibold ${
+                            m.is_online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              m.is_online ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          {m.is_online ? 'Online' : 'Offline'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0 space-y-0.5">
+                    <div className="text-[11px] font-mono font-bold tabular-nums text-[#0A0A0A] dark:text-white">
+                      {m.posts_count || 0} {language === 'sw' ? 'Post' : 'Posts'}
+                    </div>
+                    <div className="inline-flex items-center gap-1 text-[10px] font-mono text-rose-500">
+                      <Heart className="w-3 h-3" />
+                      <span className="tabular-nums">{m.account_likes_count || 0}</span>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">
+              {language === 'sw' ? 'Hakuna wanachama waliopo bado.' : 'No registered members yet.'}
+            </p>
+          )}
+        </div>
+      </section>
 
       {/* SELECTED SLIDE MODAL */}
       {selectedSlide && (
